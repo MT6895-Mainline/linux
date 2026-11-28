@@ -2882,6 +2882,19 @@ static int mt6375_chg_init_setting(struct mt6375_chg_data *ddata)
 	ret = mt6375_chg_field_get(ddata, F_PP_PG_FLAG, &val);
 	if (ret >= 0 && val)
 		dev_warn(ddata->dev, "BATSYSUV occurred\n");
+	/* YUECHU-SHIPMODE: a ship mode armed by the previous power-off is still
+	 * counting down (BATFET_DISDLY) when USB powers the phone straight back
+	 * on; the battery would drop out ~12 s into this boot -> UVLO. Cancel it. */
+	ret = mt6375_chg_field_get(ddata, F_BATFET_DIS, &val);
+	if (ret >= 0 && val) {
+		dev_notice(ddata->dev, "YUECHU-SHIPMODE: cancel pending ship mode\n");
+		ret = mt6375_chg_field_set(ddata, F_BATFET_DIS, 0);
+		if (ret < 0)
+			dev_err(ddata->dev, "failed to cancel ship mode\n");
+		ret = mt6375_chg_field_set(ddata, F_BUCK_EN, 1);
+		if (ret < 0)
+			dev_err(ddata->dev, "failed to enable chg buck en\n");
+	}
 	return mt6375_chg_field_set(ddata, F_PP_PG_FLAG, 1);
 }
 
@@ -3033,8 +3046,18 @@ static int mt6375_set_shipping_mode(struct mt6375_chg_data *ddata)
 static int mt6375_set_shipmode(struct notifier_block *reboot_notifier, unsigned long mode, void *nouse)
 {
 	int ret = 0;
+	u32 val = 0;
 	struct mt6375_chg_data *ddata = container_of(reboot_notifier,
 		struct mt6375_chg_data, reboot_notifier);
+
+	/* YUECHU-SHIPMODE: with VBUS present the PMIC powers on again right
+	 * after the power-off, and the delayed BATFET_DIS then cuts the battery
+	 * under the running system. Only enter ship mode on battery alone. */
+	if (mode == SYS_POWER_OFF &&
+	    mt6375_chg_field_get(ddata, F_ST_PWR_RDY, &val) >= 0 && val) {
+		dev_notice(ddata->dev, "YUECHU-SHIPMODE: VBUS present, skip ship mode\n");
+		return 0;
+	}
 
 	if (mode == SYS_POWER_OFF) {
 		ret = mt6375_set_shipping_mode(ddata);
