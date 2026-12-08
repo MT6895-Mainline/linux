@@ -4284,7 +4284,7 @@ schedule_delayed_work(&bt_bdaddr_defer_work,
       msecs_to_jiffies(BT_ADDR_RETRY_MS));
 }
 
-int __init main_driver_init(void)
+int main_driver_init(void)
 {
 	int ret = 0;
 	int i;
@@ -4335,7 +4335,15 @@ void __exit main_driver_exit(void)
 	main_exit();
 }
 
+#if defined(CONFIG_MTK_COMBO_USERSPACE_INIT) && !defined(MTK_WCN_REMOVE_KERNEL_MODULE)
+/* The built-in conninfra dispatcher calls this after vendor is mounted. */
+int mtk_wcn_stpbt_drv_init(void)
+{
+	return main_driver_init();
+}
+#elif !defined(CONFIG_MTK_COMBO_USERSPACE_INIT)
 late_initcall(main_driver_init);
+#endif
 module_exit(main_driver_exit);
 
 /**

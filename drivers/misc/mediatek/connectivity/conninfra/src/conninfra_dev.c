@@ -623,9 +623,11 @@ static void conninfra_register_power_throttling_callback(void)
 /************************************************************************/
 static int conninfra_dev_do_drv_init(void)
 {
+	static DEFINE_MUTEX(init_lock);
 	static int init_done = 0;
 	int iret = 0;
 
+	guard(mutex)(&init_lock);
 	if (init_done) {
 		pr_info("%s already init, return.", __func__);
 		return 0;
@@ -739,6 +741,8 @@ static int conninfra_dev_init(void)
 						PTR_ERR(pConninfraDev));
 		goto err2;
 	}
+	if (IS_ENABLED(CONFIG_MTK_COMBO_USERSPACE_INIT))
+		return 0;
 	iret = conninfra_dev_do_drv_init();
 	if (iret) {
 		pr_err("conninfra_do_drv_init fail, iret = %d", iret);

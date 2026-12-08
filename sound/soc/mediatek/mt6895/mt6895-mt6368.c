@@ -1616,6 +1616,7 @@ static const struct of_device_id mt6895_mt6368_dt_match[] = {
 	{.compatible = "mediatek,mt6895-mt6368-sound",},
 	{}
 };
+MODULE_DEVICE_TABLE(of, mt6895_mt6368_dt_match);
 #endif
 
 static const struct dev_pm_ops mt6895_mt6368_pm_ops = {
