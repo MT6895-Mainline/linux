@@ -22,6 +22,7 @@
 /dts-v1/;
 
 #include "mt6895-xiaomi-xaga.dts"
+#include "mt6895-rubens-camera.dtsi"
 #include <dt-bindings/interrupt-controller/irq.h>
 
 / {
@@ -278,21 +279,12 @@
 			reg = <0x1 0xbfffe000 0x0 0x2000>;
 			no-map;
 		};
-		mblock-22-security_tee_ree {
-			reg = <0x3 0x3f000000 0x0 0xc00000>;
+		/* LK places its firmware data in the top 16 MiB on both RAM sizes. */
+		rubens-firmware-window {
 			no-map;
-		};
-		mblock-21-security_tee_log {
-			reg = <0x3 0x3fc00000 0x0 0x20000>;
-			no-map;
-		};
-		mblock-14-me_cmdq_reserved {
-			reg = <0x3 0x3fe00000 0x0 0x100000>;
-			no-map;
-		};
-		mblock-2-dramc-rk1 {
-			reg = <0x3 0x3fffe000 0x0 0x2000>;
-			no-map;
+			size = <0x0 0x1000000>;
+			alignment = <0x0 0x1000000>;
+			alloc-ranges = <0x0 0x40000000 0x3 0x0>;
 		};
 	};
 };
@@ -562,3 +554,15 @@
 	pinctrl-1 = <&rubens_lcm_dsi_te>;
 	status = "okay";
 };
+
+/* These devices are populated on Xaga variants. Keep their drivers and
+ * pin configurations inactive on the Rubens board.
+ */
+/delete-node/ &ktd2687;
+&xaga_cp_manager { status = "disabled"; };
+&sc8551_master { status = "disabled"; };
+&sc8551_slave { status = "disabled"; };
+&sc8561_master { status = "disabled"; };
+&sc8561_slave { status = "disabled"; };
+&i2c3 { /delete-node/ nfc@28; };
+&spi3 { status = "disabled"; /delete-node/ fpc@0; };
