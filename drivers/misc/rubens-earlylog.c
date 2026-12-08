@@ -6,7 +6,6 @@
 #include <linux/kernel.h>
 #include <linux/debugfs.h>
 #include <linux/fs.h>
-#include <linux/memblock.h>
 #include <linux/printk.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -156,11 +155,7 @@ void __init rubens_earlylog_early_init(void)
 	bool valid[2];
 
 	raw_spin_lock_init(&rubens_earlylog_lock);
-	if (memblock_reserve(RUBENS_EARLYLOG_PA, RUBENS_EARLYLOG_SIZE)) {
-		pr_err("rubens-earlylog: cannot reserve 0x%08lx+0x%lx\n",
-		       RUBENS_EARLYLOG_PA, RUBENS_EARLYLOG_SIZE);
-		return;
-	}
+	/* The embedded Rubens DT reserves this window with no-map. */
 	rubens_earlylog_base = early_ioremap(RUBENS_EARLYLOG_PA, RUBENS_EARLYLOG_SIZE);
 	if (!rubens_earlylog_base) {
 		pr_err("rubens-earlylog: early_ioremap 0x%08lx+0x%lx failed\n",
@@ -186,23 +181,25 @@ void __init rubens_earlylog_early_init(void)
 		rubens_earlylog_current, RUBENS_EARLYLOG_PA);
 }
 
-void __init rubens_earlylog_late_init(void)
+static int __init rubens_earlylog_late_init(void)
 {
 	void __iomem *early = rubens_earlylog_base;
 	void __iomem *perm;
 
-	if (!rubens_earlylog_base)
-		return;
-	/* The region is reserved/no-map on the Rubens DT. Use a permanent
-	 * uncached mapping instead of creating a cached alias to DRAM. */
+	if (!early)
+		return 0;
+
+	/* Before SMP, switch from the fixmap once vmalloc is available. */
 	perm = ioremap(RUBENS_EARLYLOG_PA, RUBENS_EARLYLOG_SIZE);
-	if (!perm)
-		return;
 	rubens_earlylog_base = perm;
-	/* Release the setup_arch fixmap slot before early_ioremap_reset();
-	 * otherwise it is reported as an early ioremap leak. */
 	early_iounmap(early, RUBENS_EARLYLOG_SIZE);
+	if (!perm) {
+		pr_err("rubens-earlylog: permanent mapping failed\n");
+		return -ENOMEM;
+	}
+	return 0;
 }
+early_initcall(rubens_earlylog_late_init);
 
 /*
  * Debugfs access to the retained ring.  The previous slot is the log of the

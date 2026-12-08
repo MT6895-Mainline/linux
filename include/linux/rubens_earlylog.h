@@ -7,13 +7,11 @@
 
 #ifdef CONFIG_RUBENS_EARLYLOG
 void rubens_earlylog_early_init(void);
-void rubens_earlylog_late_init(void);
 void rubens_earlylog_printk(const char *fmt, va_list args);
 void rubens_earlylog_stage(u32 stage);
 size_t rubens_earlylog_copy_previous(char *buf, size_t size);
 #else
 static inline void rubens_earlylog_early_init(void) { }
-static inline void rubens_earlylog_late_init(void) { }
 static inline void rubens_earlylog_printk(const char *fmt, va_list args) { }
 static inline void rubens_earlylog_stage(u32 stage) { }
 static inline size_t rubens_earlylog_copy_previous(char *buf, size_t size)

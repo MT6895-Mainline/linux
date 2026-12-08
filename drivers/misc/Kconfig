@@ -625,7 +625,7 @@ config XAGA_MARKER_WRITER
 
 config RUBENS_EARLYLOG
 	bool "rubens independent early DRAM log ring"
-	depends on ARM64
+	depends on XIAOMI_RUBENS
 	depends on PRINTK
 	help
 	  Keep a two-slot early printk ring in a dedicated reserved DRAM area.

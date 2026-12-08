@@ -105,9 +105,8 @@
 		/*
 		 * Independent Rubens early-log ring: two 128KB slots inside one
 		 * 256KB window, matching the arm64 early_ioremap limit of one
-		 * fixmap slot (NR_FIX_BTMAPS = 65 pages). The kernel reserves
-		 * the same range from setup_arch(); this node documents it and
-		 * keeps it out of the linear map. 0x48180000..0x481c0000 sits
+		 * fixmap slot (NR_FIX_BTMAPS = 65 pages). The no-map reservation
+		 * keeps the ring out of the linear map. 0x48180000..0x481c0000 sits
 		 * between the log regions below and mblock-16-BL31-reserved.
 		 */
 		rubens-earlylog@48180000 {
@@ -295,6 +294,19 @@
 			reg = <0x3 0x3fffe000 0x0 0x2000>;
 			no-map;
 		};
+	};
+};
+
+&watchdog {
+	compatible = "mediatek,mt6895-wdt", "mediatek,mt6589-wdt",
+		     "syscon", "simple-mfd";
+
+	/* Stock LK reads the boot mode from the low four bits of NONRST_REG2. */
+	reboot-mode {
+		compatible = "syscon-reboot-mode";
+		offset = <0x24>;
+		mask = <0xf>;
+		mode-bootloader = <3>;
 	};
 };
 
