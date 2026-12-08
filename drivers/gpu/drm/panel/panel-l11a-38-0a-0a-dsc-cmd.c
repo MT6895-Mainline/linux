@@ -457,9 +457,10 @@ static int rubens_panel_probe(struct mipi_dsi_device *dsi)
 	struct rubens_panel *ctx;
 	int ret;
 
-	ctx = devm_kzalloc(dev, sizeof(*ctx), GFP_KERNEL);
-	if (!ctx)
-		return -ENOMEM;
+	ctx = devm_drm_panel_alloc(dev, struct rubens_panel, panel,
+				   &rubens_panel_funcs, DRM_MODE_CONNECTOR_DSI);
+	if (IS_ERR(ctx))
+		return PTR_ERR(ctx);
 	ctx->dev = dev;
 	mipi_dsi_set_drvdata(dsi, ctx);
 	dsi->lanes = 4;
@@ -489,12 +490,6 @@ static int rubens_panel_probe(struct mipi_dsi_device *dsi)
 		return ret;
 	}
 
-	INIT_LIST_HEAD(&ctx->panel.list);
-	INIT_LIST_HEAD(&ctx->panel.followers);
-	mutex_init(&ctx->panel.follower_lock);
-	ctx->panel.dev = dev;
-	ctx->panel.funcs = &rubens_panel_funcs;
-	ctx->panel.connector_type = DRM_MODE_CONNECTOR_DSI;
 	ctx->panel.prepare_prev_first = true;
 	ret = drm_panel_of_backlight(&ctx->panel);
 	if (ret)
