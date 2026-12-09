@@ -123,9 +123,7 @@ static int no_reset_flag = 0;
 module_param(no_reset, int, S_IRUGO);
 MODULE_PARM_DESC(no_reset, "do not use the reset line; for debugging via user\n");
 
-/* we will be using dynamic TDM settings for all Xiaomi project */
-static int pcm_sample_format = 0; /*Be carefull:  setting pcm_sample_format to 3 means TDM settings will be dynamically adapted, please do not set the
-HW TDM Setting in the container file in case of dynamic sample format seletcion*/
+static int pcm_sample_format;
 module_param(pcm_sample_format, int, S_IRUGO);
 MODULE_PARM_DESC(pcm_sample_format, "PCM sample format: 0=S16_LE, 1=S24_LE, 2=S32_LE, 3=dynamic\n");
 
@@ -253,6 +251,11 @@ static enum tfa_error tfa98xx_tfa_start(struct tfa98xx *tfa98xx, int next_profil
 
 	err = tfa_dev_start(tfa98xx->tfa, next_profile, vstep);
 	pr_debug("%s  after performed tfa_dev_start return (%d)\n", __func__, err);
+
+	/* A profile load can clear TDME on boards using dynamic TDM. */
+	if (err == tfa_error_ok && tfa98xx->dynamic_tdm &&
+	    tfa98xx->tfa->bitwidth)
+		tfa_dev_set_tdm_bitwidth(tfa98xx->tfa, tfa98xx->tfa->bitwidth);
 
 	if (trace_level & 8) {
 		stop_time = ktime_get_boottime();
@@ -3195,8 +3198,8 @@ static int tfa98xx_hw_params(struct snd_pcm_substream *substream,
 
 	/* Supported */
 	rate = params_rate(params);
-    tfa98xx->tfa->bitwidth = params_width(params);
-    tfa98xx->tfa->dynamicTDMmode = pcm_sample_format;
+	tfa98xx->tfa->bitwidth = params_width(params);
+	tfa98xx->tfa->dynamicTDMmode = tfa98xx->dynamic_tdm ? 3 : pcm_sample_format;
 	pr_debug("Requested rate: %d, sample size: %d, physical size: %d\n",
 		rate, snd_pcm_format_width(params_format(params)),
 		snd_pcm_format_physical_width(params_format(params)));
@@ -3630,6 +3633,8 @@ static int tfa98xx_parse_dt(struct device *dev, struct tfa98xx *tfa98xx,
 	struct device_node *np) {
 	u32 value;
 	int ret;
+
+	tfa98xx->dynamic_tdm = of_property_read_bool(np, "goodix,dynamic-tdm");
 	tfa98xx->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_LOW);
 	if (IS_ERR(tfa98xx->reset_gpio))
 		tfa98xx->reset_gpio = NULL;

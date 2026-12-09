@@ -555,6 +555,18 @@
 	status = "okay";
 };
 
+&speaker_amp_l {
+	goodix,dynamic-tdm;
+	irq-gpio = <&pio 20 GPIO_ACTIVE_HIGH>;
+	/delete-property/ spk-sw-gpio;
+};
+
+&speaker_amp_r {
+	goodix,dynamic-tdm;
+	irq-gpio = <&pio 25 GPIO_ACTIVE_HIGH>;
+	spk-sw-gpio = <&pio 160 GPIO_ACTIVE_HIGH>;
+};
+
 /* These devices are populated on Xaga variants. Keep their drivers and
  * pin configurations inactive on the Rubens board.
  */
