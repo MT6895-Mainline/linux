@@ -434,11 +434,7 @@
 	};
 };
 
-/*
- * Rubens USB: reuse the xaga OTG + role-switch setup so the MTU3 runs the
- * switch_port_to_device() path (IPPC port0 device mode, clocks, opstate)
- * with the hardware XS-PHY. The default role is device.
- */
+/* The MT6375 reports USB attachment through the inherited TCPM role switch. */
 &ssusb {
 	compatible = "mediatek,mtu3", "mediatek,mt6895-mtu3";
 	mediatek,force-vbus;
@@ -451,11 +447,6 @@
 &usb_host {
 	vusb33-supply = <&mt6368_vusb>;
 };
-
-/*
- * Rubens USB2 PHY: use the same mt6785-tphy binding as xaga (the mainline
- * xsphy driver never presents the normal device-mode D+ pull-up on this IP).
- */
 
 /* Live Rubens GPUEB shared window (mblock-39-me_GPUEB_SHARED). */
 &gpueb {
@@ -580,6 +571,34 @@
 		pinmux = <PINMUX_GPIO209__FUNC_AUD_DAT_MISO0>,
 			 <PINMUX_GPIO210__FUNC_AUD_DAT_MISO1>,
 			 <PINMUX_GPIO211__FUNC_AUD_DAT_MISO2>;
+	};
+};
+
+&i2c1 {
+	fsa4480: typec-mux@42 {
+		compatible = "fcs,fsa4480";
+		reg = <0x42>;
+		mode-switch;
+		orientation-switch;
+
+		port {
+			fsa4480_sbu_mux: endpoint {
+				remote-endpoint = <&typec_con_sbu>;
+			};
+		};
+	};
+};
+
+&mt6375_tcpc {
+	connector {
+		ports {
+			port@1 {
+				reg = <1>;
+				typec_con_sbu: endpoint {
+					remote-endpoint = <&fsa4480_sbu_mux>;
+				};
+			};
+		};
 	};
 };
 
