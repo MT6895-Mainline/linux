@@ -94,6 +94,19 @@ struct vcp_region_info {
 };
 static_assert(sizeof(struct vcp_region_info) == VCP_REGION_SIZE);
 
+#define VCP_PART_MAGIC		0x58881688
+#define VCP_PART_EXT_MAGIC	0x58891689
+#define VCP_PART_ALIGNMENT	16
+
+struct vcp_partition_header {
+	__le32 magic, size;
+	char name[32];
+	__le32 address, mode, ext_magic, header_size;
+	__le32 version, type, list_end, alignment, size_hi, address_hi;
+	u8 padding[432];
+} __packed;
+static_assert(sizeof(struct vcp_partition_header) == 512);
+
 struct vcp_mbox {
 	struct mtk_vcp *vcp;
 	void __iomem *base;
@@ -444,12 +457,49 @@ static bool vcp_code_range(__le32 packed, __le32 size)
 	       len <= VCP_CODE_END - start;
 }
 
+/* The stock fastboot image contains two signed tinysys partitions. Only
+ * identify the container here. Secure boot provisions the executable and
+ * vcp_load() verifies the live loader before releasing reset.
+ */
+static int vcp_check_stock_image(const struct firmware *fw)
+{
+	static const char * const names[] = {
+		"tinysys-vcp-RV55_A", "cert1", "cert2",
+		"tinysys-vcp-RV55_A_dram", "cert1", "cert2",
+	};
+	size_t offset = 0;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(names); i++) {
+		const struct vcp_partition_header *hdr;
+		size_t payload;
+
+		if (fw->size - offset < sizeof(*hdr))
+			return -EINVAL;
+		hdr = (const void *)(fw->data + offset);
+		if (le32_to_cpu(hdr->magic) != VCP_PART_MAGIC ||
+		    le32_to_cpu(hdr->ext_magic) != VCP_PART_EXT_MAGIC ||
+		    le32_to_cpu(hdr->header_size) != sizeof(*hdr) ||
+		    le32_to_cpu(hdr->alignment) != VCP_PART_ALIGNMENT ||
+		    hdr->size_hi || strncmp(hdr->name, names[i], sizeof(hdr->name)))
+			return -EINVAL;
+		payload = ALIGN((size_t)le32_to_cpu(hdr->size), VCP_PART_ALIGNMENT);
+		offset += sizeof(*hdr);
+		if (!payload || payload > fw->size - offset)
+			return -EINVAL;
+		offset += payload;
+	}
+	return offset == fw->size ? 0 : -EINVAL;
+}
+
 static int vcp_sanity_check(struct rproc *rproc, const struct firmware *fw)
 {
 	const u8 *p = fw->data;
 
 	if (fw->size < sizeof(Elf32_Ehdr))
 		return -EINVAL;
+	if (get_unaligned_le32(p) == VCP_PART_MAGIC)
+		return vcp_check_stock_image(fw);
 	if (p[EI_MAG0] != ELFMAG0 || p[EI_MAG1] != ELFMAG1 ||
 	    p[EI_MAG2] != ELFMAG2 || p[EI_MAG3] != ELFMAG3 ||
 	    p[EI_CLASS] != ELFCLASS32 || p[EI_DATA] != ELFDATA2LSB)
@@ -487,7 +537,7 @@ static int vcp_load(struct rproc *rproc, const struct firmware *fw)
 	    !vcp_code_range(info.dram_start, info.dram_size) ||
 	    !vcp_code_range(info.dram_backup_start, info.dram_size))
 		goto out;
-	/* The bootloader owns the RISC-V image; never copy or compare the ELF
+	/* The bootloader owns the RISC-V image; never copy or compare the
 	 * file against SRAM. Only the live SRAM metadata is trusted here.
 	 */
 	dev_info(vcp->dev, "verified VCP SRAM metadata for bootloader-owned RISC-V image\n");
