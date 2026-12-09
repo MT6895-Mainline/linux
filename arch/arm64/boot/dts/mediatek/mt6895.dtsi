@@ -2975,7 +2975,7 @@ block_size = <0x1000>;
 			clocks = <&mminfra_config CLK_MMINFRA_GCE_D>,
 				 <&mminfra_config CLK_MMINFRA_GCE_26M>;
 			clock-names = "gce", "gce-timer";
-			dma-ranges = <0x0 0x0 0xffffffff>;
+			dma-ranges = <0x0 0x0 0x0 0x0 0xffffffff>;
 			iommus = <&mdp_iommu 0x401>;
 			dma_mask_bit = <0x22>;
 		};
@@ -3007,7 +3007,7 @@ block_size = <0x1000>;
 			clocks = <&mminfra_config CLK_MMINFRA_GCE_M>,
 				 <&mminfra_config CLK_MMINFRA_GCE_26M>;
 			clock-names = "gce", "gce-timer";
-			dma-ranges = <0x0 0x0 0xffffffff>;
+			dma-ranges = <0x0 0x0 0x0 0x0 0xffffffff>;
 			iommus = <&mdp_iommu M4U_LARB32_GCE_MM>;
 			dma_mask_bit = <0x22>;
 		};
@@ -5037,7 +5037,7 @@ block_size = <0x1000>;
 			interconnect-names = "disp_hrt_qos";
 			#address-cells = <2>;
 			#size-cells = <2>;
-			dma-ranges = <0x0 0x0 0xffffffff>;
+			dma-ranges = <0x0 0x0 0x0 0x0 0xffffffff>;
 			compatible = "mediatek,mt6895-disp";
 			reg = <0x14000000 0x1000 0x14400000 0x1000>;
 			operating-points-v2 = <&opp_table_disp0>;
@@ -5119,7 +5119,7 @@ block_size = <0x1000>;
 		disp_ovl0: disp_ovl@14002000 {
 			#address-cells = <2>;
 			#size-cells = <2>;
-			dma-ranges = <0x0 0x0 0xffffffff>;
+			dma-ranges = <0x0 0x0 0x0 0x0 0xffffffff>;
 			compatible = "mediatek,mt6895-disp-ovl";
 			reg = <0x14002000 0x1000>;
 			interrupts = <GIC_SPI 0x12e IRQ_TYPE_LEVEL_HIGH 0>;
@@ -5146,7 +5146,7 @@ block_size = <0x1000>;
 		disp_ovl0_2l: disp_ovl@14003000 {
 			#address-cells = <2>;
 			#size-cells = <2>;
-			dma-ranges = <0x0 0x0 0xffffffff>;
+			dma-ranges = <0x0 0x0 0x0 0x0 0xffffffff>;
 			compatible = "mediatek,mt6895-disp-ovl";
 			reg = <0x14003000 0x1000>;
 			interrupts = <GIC_SPI 0x12f IRQ_TYPE_LEVEL_HIGH 0>;
@@ -5173,7 +5173,7 @@ block_size = <0x1000>;
 		disp_ovl1_2l: disp_ovl@14004000 {
 			#address-cells = <2>;
 			#size-cells = <2>;
-			dma-ranges = <0x0 0x0 0xffffffff>;
+			dma-ranges = <0x0 0x0 0x0 0x0 0xffffffff>;
 			compatible = "mediatek,mt6895-disp-ovl";
 			reg = <0x14004000 0x1000>;
 			interrupts = <GIC_SPI 0x130 IRQ_TYPE_LEVEL_HIGH 0>;
@@ -5207,7 +5207,7 @@ block_size = <0x1000>;
 		disp_rdma0: disp_rdma@14006000 {
 			#address-cells = <2>;
 			#size-cells = <2>;
-			dma-ranges = <0x0 0x0 0xffffffff>;
+			dma-ranges = <0x0 0x0 0x0 0x0 0xffffffff>;
 			compatible = "mediatek,mt6895-disp-rdma";
 			reg = <0x14006000 0x1000>;
 			interrupts = <GIC_SPI 0x132 IRQ_TYPE_LEVEL_HIGH 0>;
@@ -5292,7 +5292,7 @@ block_size = <0x1000>;
 		disp_postmask0: disp_postmask0@1400f000 {
 			#address-cells = <2>;
 			#size-cells = <2>;
-			dma-ranges = <0x0 0x0 0xffffffff>;
+			dma-ranges = <0x0 0x0 0x0 0x0 0xffffffff>;
 			compatible = "mediatek,mt6895-disp-postmask";
 			reg = <0x1400f000 0x1000>;
 			interrupts = <GIC_SPI 0x13b IRQ_TYPE_LEVEL_HIGH 0>;
@@ -5389,7 +5389,7 @@ block_size = <0x1000>;
 		disp_wdma0: disp_wdma0@14018000 {
 			#address-cells = <2>;
 			#size-cells = <2>;
-			dma-ranges = <0x0 0x0 0xffffffff>;
+			dma-ranges = <0x0 0x0 0x0 0x0 0xffffffff>;
 			compatible = "mediatek,mt6895-disp-wdma";
 			reg = <0x14018000 0x1000>;
 			interrupts = <GIC_SPI 0x144 IRQ_TYPE_LEVEL_HIGH 0>;
@@ -5408,7 +5408,7 @@ block_size = <0x1000>;
 			clocks = <&mmsys0 CLK_MM0_DISP_RDMA1>;
 			mediatek,larb = <&smi_larb1>;
 			mediatek,smi-id = <1>;
-			dma-ranges = <0x0 0x0 0xffffffff>;
+			dma-ranges = <0x0 0x0 0x0 0x0 0xffffffff>;
 			iommus = <&disp_iommu 0x25>;
 			/*
 			 * PEARL: without these the display never votes for bandwidth.
@@ -5433,14 +5433,14 @@ block_size = <0x1000>;
 			clocks = <&mmsys0 CLK_MM0_DISP_WDMA1>;
 			mediatek,larb = <&smi_larb1>;
 			mediatek,smi-id = <1>;
-			dma-ranges = <0x0 0x0 0xffffffff>;
+			dma-ranges = <0x0 0x0 0x0 0x0 0xffffffff>;
 			iommus = <&disp_iommu 0x26>;
 		};
 
 		disp_ovl1: disp_ovl@14402000 {
 			#address-cells = <2>;
 			#size-cells = <2>;
-			dma-ranges = <0x0 0x0 0xffffffff>;
+			dma-ranges = <0x0 0x0 0x0 0x0 0xffffffff>;
 			compatible = "mediatek,mt6895-disp-ovl";
 			reg = <0x14402000 0x1000>;
 			interrupts = <GIC_SPI 0x15a IRQ_TYPE_LEVEL_HIGH 0>;
@@ -5467,7 +5467,7 @@ block_size = <0x1000>;
 		disp_ovl2_2l: disp_ovl@14403000 {
 			#address-cells = <2>;
 			#size-cells = <2>;
-			dma-ranges = <0x0 0x0 0xffffffff>;
+			dma-ranges = <0x0 0x0 0x0 0x0 0xffffffff>;
 			compatible = "mediatek,mt6895-disp-ovl";
 			reg = <0x14403000 0x1000>;
 			interrupts = <GIC_SPI 0x15b IRQ_TYPE_LEVEL_HIGH 0>;
@@ -5494,7 +5494,7 @@ block_size = <0x1000>;
 		disp_ovl3_2l: disp_ovl@14404000 {
 			#address-cells = <2>;
 			#size-cells = <2>;
-			dma-ranges = <0x0 0x0 0xffffffff>;
+			dma-ranges = <0x0 0x0 0x0 0x0 0xffffffff>;
 			compatible = "mediatek,mt6895-disp-ovl";
 			reg = <0x14404000 0x1000>;
 			interrupts = <GIC_SPI 0x15c IRQ_TYPE_LEVEL_HIGH 0>;
@@ -5528,7 +5528,7 @@ block_size = <0x1000>;
 		disp_rdma2: disp_rdma@14406000 {
 			#address-cells = <2>;
 			#size-cells = <2>;
-			dma-ranges = <0x0 0x0 0xffffffff>;
+			dma-ranges = <0x0 0x0 0x0 0x0 0xffffffff>;
 			compatible = "mediatek,mt6895-disp-rdma";
 			reg = <0x14406000 0x1000>;
 			interrupts = <GIC_SPI 0x15e IRQ_TYPE_LEVEL_HIGH 0>;
@@ -5601,7 +5601,7 @@ block_size = <0x1000>;
 		disp_postmask1: disp_postmask0@1440f000 {
 			#address-cells = <2>;
 			#size-cells = <2>;
-			dma-ranges = <0x0 0x0 0xffffffff>;
+			dma-ranges = <0x0 0x0 0x0 0x0 0xffffffff>;
 			compatible = "mediatek,mt6895-disp-postmask";
 			reg = <0x1440f000 0x1000>;
 			interrupts = <GIC_SPI 0x167 IRQ_TYPE_LEVEL_HIGH 0>;
@@ -5667,7 +5667,7 @@ block_size = <0x1000>;
 			clocks = <&mmsys1 CLK_MM1_DISP_WDMA0>;
 			mediatek,larb = <&smi_larb20>;
 			mediatek,smi-id = <0x14>;
-			dma-ranges = <0x0 0x0 0xffffffff>;
+			dma-ranges = <0x0 0x0 0x0 0x0 0xffffffff>;
 			iommus = <&disp_iommu 0x28d>;
 		};
 
@@ -5680,7 +5680,7 @@ block_size = <0x1000>;
 			clocks = <&mmsys1 CLK_MM1_DISP_RDMA1>;
 			mediatek,larb = <&smi_larb21>;
 			mediatek,smi-id = <0x15>;
-			dma-ranges = <0x0 0x0 0xffffffff>;
+			dma-ranges = <0x0 0x0 0x0 0x0 0xffffffff>;
 			iommus = <&disp_iommu 0x2a5>;
 		};
 
@@ -5693,7 +5693,7 @@ block_size = <0x1000>;
 			clocks = <&mmsys1 CLK_MM1_DISP_WDMA1>;
 			mediatek,larb = <&smi_larb21>;
 			mediatek,smi-id = <0x15>;
-			dma-ranges = <0x0 0x0 0xffffffff>;
+			dma-ranges = <0x0 0x0 0x0 0x0 0xffffffff>;
 			iommus = <&disp_iommu 0x2a6>;
 		};
 
