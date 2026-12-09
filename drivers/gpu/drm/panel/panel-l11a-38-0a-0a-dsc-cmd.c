@@ -204,12 +204,8 @@ static int rubens_panel_unprepare(struct drm_panel *panel)
 
 	rubens_write(ctx, 0x28);
 	msleep(50);
-	rubens_write(ctx, 0x10);
-	msleep(150);
-	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
-	gpiod_set_value_cansleep(ctx->dvdd_gpio, 0);
-	regulator_disable(ctx->vci);
-	regulator_disable(ctx->vddi);
+	rubens_write(ctx, 0x51, 0x00, 0x00);
+	msleep(50);
 	ctx->error = 0;
 	ctx->prepared = false;
 	return 0;
@@ -511,6 +507,8 @@ static int rubens_panel_probe(struct mipi_dsi_device *dsi)
 	ctx->backlight = ctx->panel.backlight;
 	ctx->prepared = true;
 	ctx->enabled = true;
+	ctx->panel.prepared = true;
+	ctx->panel.enabled = true;
 	drm_panel_add(&ctx->panel);
 	ret = mipi_dsi_attach(dsi);
 	if (ret < 0) {
