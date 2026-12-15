@@ -161,10 +161,8 @@ struct mml_topology_cache *mml_topology_create(struct mml_dev *mml,
 	if (!tp)
 		return ERR_PTR(-ENOMEM);
 
-	for (i = 0; i < ARRAY_SIZE(tp->path_clts); i++) {
+	for (i = 0; i < ARRAY_SIZE(tp->path_clts); i++)
 		INIT_LIST_HEAD(&tp->path_clts[i].tasks);
-		mutex_init(&tp->path_clts[i].clt_mutex);
-	}
 
 	mutex_lock(&tp_mutex);
 	list_for_each_entry(tp_node, &tp_ips, entry) {
@@ -639,7 +637,7 @@ static void mml_core_dvfs_begin(struct mml_task *task, u32 pipe)
 	u64 duration = 0;
 
 	mml_trace_ex_begin("%s", __func__);
-	mutex_lock(&path_clt->clt_mutex);
+	mutex_lock(&tp->qos_mutex);
 
 	ktime_get_real_ts64(&curr_time);
 	mml_msg_qos("task dvfs begin %p pipe %u cur %2u.%03llu end %2u.%03llu clt id %hhu",
@@ -717,7 +715,7 @@ static void mml_core_dvfs_begin(struct mml_task *task, u32 pipe)
 		task, pipe, throughput, task_pipe_tmp->throughput,
 		task_pipe_tmp->bandwidth, max_pixel);
 done:
-	mutex_unlock(&path_clt->clt_mutex);
+	mutex_unlock(&tp->qos_mutex);
 	mml_trace_ex_end();
 }
 
@@ -732,7 +730,7 @@ static void mml_core_dvfs_end(struct mml_task *task, u32 pipe)
 	bool overdue = false;
 
 	mml_trace_ex_begin("%s", __func__);
-	mutex_lock(&path_clt->clt_mutex);
+	mutex_lock(&tp->qos_mutex);
 
 	ktime_get_real_ts64(&curr_time);
 	mml_msg_qos("task dvfs end %p pipe %u cur %2u.%03llu end %2u.%03llu clt id %hhu",
@@ -829,7 +827,7 @@ keep:
 exit:
 	if (overdue)
 		mml_trace_tag_end(MML_TTAG_OVERDUE);
-	mutex_unlock(&path_clt->clt_mutex);
+	mutex_unlock(&tp->qos_mutex);
 	mml_trace_ex_end();
 }
 

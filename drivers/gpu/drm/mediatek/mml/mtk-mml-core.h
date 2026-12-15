@@ -223,8 +223,6 @@ struct mml_topology_ops {
 struct mml_path_client {
 	/* running tasks on same cients from all configs */
 	struct list_head tasks;
-	/* lock to this client */
-	struct mutex clt_mutex;
 	/* current throughput */
 	u32 throughput;
 };
@@ -238,6 +236,7 @@ struct mml_topology_cache {
 	u32 opp_speeds[MML_MAX_OPPS];
 	int opp_volts[MML_MAX_OPPS];
 	u64 freq_max;
+	/* Protect the shared OPP vote and the per-client task lists. */
 	struct mutex qos_mutex;
 };
 
