@@ -92,6 +92,11 @@
 			reg = <0x0 0x48080000 0x0 0x10000>;
 			no-map;
 		};
+		/* 为 Linux 与 VCP 固件预留共享内存，由 VCP 驱动按需映射。 */
+		vcp_shm: vcp-shm@81000000 {
+			reg = <0x0 0x81000000 0x0 0x400000>;
+			no-map;
+		};
 		ramoops@48090000 {
 			compatible = "ramoops";
 			reg = <0x0 0x48090000 0x0 0xe0000>;
@@ -525,6 +530,13 @@
 	pinctrl-0 = <&rubens_lcm_dsi_te>;
 	pinctrl-1 = <&rubens_lcm_dsi_te>;
 	status = "okay";
+};
+
+&vcp {
+	memory-region = <&vcp_shm>;
+	/* 单独预留共享内存的固定 IOVA，避免 DMA 分配器复用。 */
+	mediatek,resv-iova = <0x1 0x5fb00000>;
+	mediatek,resv-iova-size = <0x400000>;
 };
 
 &speaker_amp_l {
