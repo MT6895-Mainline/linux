@@ -532,6 +532,34 @@
 	status = "okay";
 };
 
+&mmlsys {
+	status = "okay";
+};
+
+&mml_mutex {
+	status = "okay";
+};
+
+&mml_rdma0 {
+	status = "okay";
+};
+
+&mml_rdma1 {
+	status = "okay";
+};
+
+&mml_wrot0 {
+	status = "okay";
+};
+
+&mml_wrot1 {
+	status = "okay";
+};
+
+&vcodec_dec {
+	mediatek,mml = <&mmlsys>;
+};
+
 &vcp {
 	memory-region = <&vcp_shm>;
 	/* 单独预留共享内存的固定 IOVA，避免 DMA 分配器复用。 */

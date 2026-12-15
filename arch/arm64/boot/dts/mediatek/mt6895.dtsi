@@ -22,6 +22,7 @@
 #include <dt-bindings/usb/pd.h>
 #include <dt-bindings/power/mt6895-power.h>
 #include <dt-bindings/clock/mt6895-clk.h>
+#include <dt-bindings/mml/mml-mt6895.h>
 #include <dt-bindings/gce/mt6895-gce.h>
 #include <dt-bindings/memory/mtk-memory-port.h>
 #include <dt-bindings/memory/mt6895-larb-port.h>
@@ -87,6 +88,8 @@
 		wdma1 = &disp_wdma1;
 		wdma2 = &disp_wdma2;
 		wdma3 = &disp_wdma3;
+		mml_wrot0 = &mml_wrot0;
+		mml_wrot1 = &mml_wrot1;
 	};
 
 	cpus {
@@ -495,6 +498,26 @@
 			opp-microvolt = <650000>;
 		};
 		opp-624000000 {
+			opp-hz = /bits/ 64 <624000000>;
+			opp-microvolt = <725000>;
+		};
+	};
+
+	opp_table_mdp1: opp-table-mdp1 {
+		compatible = "operating-points-v2";
+		opp-0 {
+			opp-hz = /bits/ 64 <229000000>;
+			opp-microvolt = <575000>;
+		};
+		opp-1 {
+			opp-hz = /bits/ 64 <273000000>;
+			opp-microvolt = <600000>;
+		};
+		opp-2 {
+			opp-hz = /bits/ 64 <436000000>;
+			opp-microvolt = <650000>;
+		};
+		opp-3 {
 			opp-hz = /bits/ 64 <624000000>;
 			opp-microvolt = <725000>;
 		};
@@ -5827,6 +5850,106 @@ block_size = <0x1000>;
 			reg = <0x1f800000 0x1000>;
 			#clock-cells = <1>;
 			hw-voter-regmap = <&hwv>;
+		};
+
+		mmlsys: mml@1f800000 {
+			compatible = "mediatek,mt6895-mml";
+			reg = <0x1f800000 0x1000>;
+			clocks = <&mdpsys1_config_clk CLK_MDP1_APB_BUS>;
+			clock-names = "apb_bus";
+			mmlsys-clock-names = "apb_bus";
+			operating-points-v2 = <&opp_table_mdp1>;
+			dvfsrc-vcore-supply = <&dvfsrc_vcore>;
+			mboxes = <&gce 16 400 CMDQ_THR_PRIO_1>,
+				 <&gce 17 500 CMDQ_THR_PRIO_1>;
+			topology = "mt6895";
+			mediatek,components = <&mml_mutex>, <&mml_rdma0>, <&mml_rdma1>,
+					      <&mml_wrot0>, <&mml_wrot1>;
+			comp-ids = <MML_MMLSYS>;
+			comp-types = <MML_CT_SYS>;
+			comp-names = "mmlsys";
+			mux-pins = /bits/ 16 <
+				0 MML_RDMA0 MML_WROT0 MML_MUX_MOUT BYP0_MOUT_EN
+				0 MML_RDMA1 MML_WROT1 MML_MUX_MOUT BYP1_MOUT_EN
+				0 MML_RDMA0 MML_WROT0 MML_MUX_SLIN BYP0_SEL_IN
+				0 MML_RDMA1 MML_WROT1 MML_MUX_SLIN BYP1_SEL_IN>;
+			aid-sel = <MML_RDMA0 0 MML_RDMA1 1 MML_WROT0 2 MML_WROT1 3>;
+			status = "disabled";
+		};
+
+		mml_mutex: mutex@1f801000 {
+			compatible = "mediatek,mt6895-mml_mutex";
+			reg = <0x1f801000 0x1000>;
+			clocks = <&mdpsys1_config_clk CLK_MDP1_MDP_MUTEX0>;
+			comp-ids = <MML_MUTEX>;
+			comp-names = "mutex0";
+			mutex-comps = "rdma0", "rdma1", "wrot0", "wrot1";
+			rdma0 = <MML_RDMA0 0 0>;
+			rdma1 = <MML_RDMA1 0 1>;
+			wrot0 = <MML_WROT0 0 12>;
+			wrot1 = <MML_WROT1 0 13>;
+			mutex-ids = <MML_RDMA0 0 MML_RDMA1 1>;
+			status = "disabled";
+		};
+
+		mml_rdma0: rdma@1f803000 {
+			compatible = "mediatek,mt6895-mml_rdma0";
+			reg = <0x1f803000 0x1000>;
+			clocks = <&mdpsys1_config_clk CLK_MDP1_MDP_RDMA0>;
+			mediatek,larb = <&smi_larb3 MTK_M4U_TO_PORT(M4U_LARB3_PORT0)>;
+			comp-ids = <MML_RDMA0>;
+			comp-names = "rdma0";
+			event_frame_done = /bits/ 16 <CMDQ_EVENT_MDPSYS1_MDP_RDMA0_FRAME_DONE>;
+			iommus = <&mdp_iommu M4U_LARB3_PORT0>;
+			interconnects = <&mmqos MASTER_LARB_PORT(M4U_LARB3_PORT0)
+					 &mmqos SLAVE_COMMON(1)>;
+			interconnect-names = "mml_dma";
+			status = "disabled";
+		};
+
+		mml_rdma1: rdma@1f804000 {
+			compatible = "mediatek,mt6895-mml_rdma1";
+			reg = <0x1f804000 0x1000>;
+			clocks = <&mdpsys1_config_clk CLK_MDP1_MDP_RDMA1>;
+			mediatek,larb = <&smi_larb3 MTK_M4U_TO_PORT(M4U_LARB3_PORT1)>;
+			comp-ids = <MML_RDMA1>;
+			comp-names = "rdma1";
+			event_frame_done = /bits/ 16 <CMDQ_EVENT_MDPSYS1_MDP_RDMA1_FRAME_DONE>;
+			iommus = <&mdp_iommu M4U_LARB3_PORT1>;
+			interconnects = <&mmqos MASTER_LARB_PORT(M4U_LARB3_PORT1)
+					 &mmqos SLAVE_COMMON(1)>;
+			interconnect-names = "mml_dma";
+			status = "disabled";
+		};
+
+		mml_wrot0: wrot@1f80f000 {
+			compatible = "mediatek,mt6895-mml_wrot";
+			reg = <0x1f80f000 0x1000>;
+			clocks = <&mdpsys1_config_clk CLK_MDP1_MDP_WROT0>;
+			mediatek,larb = <&smi_larb3 MTK_M4U_TO_PORT(M4U_LARB3_PORT2)>;
+			comp-ids = <MML_WROT0>;
+			comp-names = "wrot0";
+			event_frame_done = /bits/ 16 <CMDQ_EVENT_MDPSYS1_MDP_WROT0_FRAME_DONE>;
+			iommus = <&mdp_iommu M4U_LARB3_PORT2>;
+			interconnects = <&mmqos MASTER_LARB_PORT(M4U_LARB3_PORT2)
+					 &mmqos SLAVE_COMMON(1)>;
+			interconnect-names = "mml_dma";
+			status = "disabled";
+		};
+
+		mml_wrot1: wrot@1f810000 {
+			compatible = "mediatek,mt6895-mml_wrot";
+			reg = <0x1f810000 0x1000>;
+			clocks = <&mdpsys1_config_clk CLK_MDP1_MDP_WROT1>;
+			mediatek,larb = <&smi_larb3 MTK_M4U_TO_PORT(M4U_LARB3_PORT3)>;
+			comp-ids = <MML_WROT1>;
+			comp-names = "wrot1";
+			event_frame_done = /bits/ 16 <CMDQ_EVENT_MDPSYS1_MDP_WROT1_FRAME_DONE>;
+			iommus = <&mdp_iommu M4U_LARB3_PORT3>;
+			interconnects = <&mmqos MASTER_LARB_PORT(M4U_LARB3_PORT3)
+					 &mmqos SLAVE_COMMON(1)>;
+			interconnect-names = "mml_dma";
+			status = "disabled";
 		};
 
 		mipi_tx0: mipi_tx_config@11f70000 {
