@@ -458,6 +458,8 @@ static s32 wrot_prepare(struct mml_comp *comp, struct mml_task *task,
 
 	/* initialize component frame data for current frame config */
 	wrot_frm = kzalloc(sizeof(*wrot_frm), GFP_KERNEL);
+	if (!wrot_frm)
+		return -ENOMEM;
 	ccfg->data = wrot_frm;
 
 	/* cache out index for easy use */

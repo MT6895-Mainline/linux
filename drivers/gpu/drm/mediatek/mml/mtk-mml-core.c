@@ -6,6 +6,7 @@
 
 #include <linux/dma-fence.h>
 #include <linux/err.h>
+#include <linux/iommu.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <soc/mediatek/smi.h>
@@ -222,12 +223,13 @@ static s32 topology_select_path(struct mml_frame_config *cfg)
 	((_comp->debug_ops && _comp->debug_ops->op) ? \
 		_comp->debug_ops->op(_comp, ##__VA_ARGS__) : 0)
 
-static void core_prepare(struct mml_task *task, u32 pipe)
+static int core_prepare(struct mml_task *task, u32 pipe)
 {
 	const struct mml_topology_path *path = task->config->path[pipe];
 	struct mml_pipe_cache *cache = &task->config->cache[pipe];
 	struct mml_comp *comp;
 	u32 i;
+	int ret = 0;
 
 	mml_msg("%s task %p pipe %u", __func__, task, pipe);
 	mml_trace_ex_begin("%s_%u", __func__, pipe);
@@ -241,11 +243,16 @@ static void core_prepare(struct mml_task *task, u32 pipe)
 
 	for (i = 0; i < path->node_cnt; i++) {
 		comp = path->nodes[i].comp;
-		call_cfg_op(comp, prepare, task, &cache->cfg[i]);
-		call_cfg_op(comp, buf_prepare, task, &cache->cfg[i]);
+		ret = call_cfg_op(comp, prepare, task, &cache->cfg[i]);
+		if (ret)
+			break;
+		ret = call_cfg_op(comp, buf_prepare, task, &cache->cfg[i]);
+		if (ret)
+			break;
 	}
 
 	mml_trace_ex_end();
+	return ret;
 }
 
 static void core_reuse(struct mml_task *task, u32 pipe)
@@ -944,6 +951,21 @@ char *mml_core_get_dump_inst(u32 *size)
 }
 #endif	/* CONFIG_MTK_MML_DEBUG */
 
+static void core_signal_fence(struct mml_task *task)
+{
+	struct dma_fence *fence = task->fence;
+
+	if (!fence)
+		return;
+	if (task->err)
+		dma_fence_set_error(fence, task->err);
+	dma_fence_signal(fence);
+	mml_mmp(fence_sig, MMPROFILE_FLAG_PULSE, task->job.jobid,
+		mmp_data2_fence(fence->context, fence->seqno));
+	dma_fence_put(fence);
+	task->fence = NULL;
+}
+
 static void core_taskdone_kt_work(struct kthread_work *work)
 {
 	struct mml_task *task = container_of(work, struct mml_task, kt_work_done);
@@ -959,16 +981,19 @@ static void core_taskdone_kt_work(struct kthread_work *work)
 		}
 	}
 
-	/* before clean up, signal buffer fence */
-	if (task->fence) {
-		dma_fence_signal(task->fence);
-		dma_fence_put(task->fence);
-		mml_mmp(fence_sig, MMPROFILE_FLAG_PULSE, task->job.jobid,
-			mmp_data2_fence(task->fence->context, task->fence->seqno));
-	}
-
+	core_signal_fence(task);
 	queue_work(task->config->wq_done, &task->wq_work_done);
 	mml_trace_end();
+}
+
+static void core_frame_done(struct mml_task *task)
+{
+	const struct mml_task_ops *ops = task->config->task_ops;
+
+	if (task->err && ops->frame_err)
+		ops->frame_err(task);
+	else
+		ops->frame_done(task);
 }
 
 static void core_taskdone(struct work_struct *work)
@@ -1021,26 +1046,34 @@ static void core_taskdone(struct work_struct *work)
 	if (task->config->dual && task->pkts[1])
 		core_buffer_unprepare(task, 1);
 
-	core_buffer_unmap(task);
-
-	if (unlikely(task->config->task_ops->frame_err && !task->pkts[0] &&
-		(!task->config->dual || !task->pkts[1])))
-		task->config->task_ops->frame_err(task);
-	else
-		task->config->task_ops->frame_done(task);
+	if (!task->buf.mapped_dev)
+		core_buffer_unmap(task);
+	core_frame_done(task);
 
 	mml_trace_end();
 }
 
-static void core_taskdone_check(struct mml_task *task)
+static void core_taskdone_check(struct mml_task *task, u32 pipe, int err)
 {
 	struct mml_frame_config *cfg = task->config;
-	u32 cnt;
+	unsigned int mask = cfg->dual ? BIT(0) | BIT(1) : BIT(0);
+	unsigned int done;
 
-	/* cnt can be 1 or 2, if dual on and count 2 means pipes done */
-	cnt = atomic_inc_return(&task->pipe_done);
-	if (!cfg->dual || cnt > 1)
+	if (err)
+		cmpxchg(&task->err, 0, err);
+
+	/* CMDQ may both invoke the callback and return a submission error.
+	 * Count a pipe only once, even when the other pipe is still running.
+	 */
+	done = atomic_fetch_or(BIT(pipe), &task->pipe_done);
+	if ((done & BIT(pipe)) || (done | BIT(pipe)) != mask)
+		return;
+
+	/* Clients owning their mappings have no fence or CPU cache work. */
+	if (cfg->ctx_kt_done)
 		kthread_queue_work(cfg->ctx_kt_done, &task->kt_work_done);
+	else
+		queue_work(cfg->wq_done, &task->wq_work_done);
 }
 
 static void core_taskdone_cb(struct cmdq_cb_data data)
@@ -1067,7 +1100,7 @@ static void core_taskdone_cb(struct cmdq_cb_data data)
 	else
 		mml_mmp(irq_done, MMPROFILE_FLAG_PULSE, task->job.jobid, pipe);
 
-	core_taskdone_check(task);
+	core_taskdone_check(task, pipe, data.err);
 	mml_trace_end();
 }
 
@@ -1080,7 +1113,9 @@ static s32 core_config(struct mml_task *task, u32 pipe)
 			task->config->task_ops->get_tile_cache(task, pipe);
 
 		/* prepare data in each component for later tile use */
-		core_prepare(task, pipe);
+		ret = core_prepare(task, pipe);
+		if (ret)
+			return ret;
 
 		/* call to tile to calculate */
 		mml_trace_ex_begin("%s_%s_%u", __func__, "tile", pipe);
@@ -1330,7 +1365,9 @@ static s32 core_flush(struct mml_task *task, u32 pipe)
 	mml_trace_ex_begin("%s_cmdq", __func__);
 	mml_mmp(flush, MMPROFILE_FLAG_PULSE, task->job.jobid,
 		(unsigned long)task->pkts[pipe]);
-	ret = cmdq_pkt_flush_async(pkt, core_taskdone_cb, (void *)task->pkts[pipe]);
+	reinit_completion(&pkt->cmplt);
+	pkt->task_alloc = false;
+	ret = cmdq_pkt_flush_async(pkt, core_taskdone_cb, pkt);
 	/* only start at pipe 0 and end at receive both pipe irq */
 	if (pipe == 0)
 		mml_mmp(exec, MMPROFILE_FLAG_START, task->job.jobid, 0);
@@ -1351,7 +1388,7 @@ static void core_config_pipe(struct mml_task *task, u32 pipe)
 	if (err < 0) {
 		mml_err("config fail task %p pipe %u pkt %p",
 			task, pipe, task->pkts[pipe]);
-		core_taskdone_check(task);
+		core_taskdone_check(task, pipe, err);
 		goto exit;
 	}
 
@@ -1365,14 +1402,14 @@ static void core_config_pipe(struct mml_task *task, u32 pipe)
 	if (err < 0) {
 		mml_err("command fail task %p pipe %u pkt %p",
 			task, pipe, task->pkts[pipe]);
-		core_taskdone_check(task);
+		core_taskdone_check(task, pipe, err);
 		goto exit;
 	}
 	err = core_flush(task, pipe);
 	if (err < 0) {
 		mml_err("flush fail task %p pipe %u pkt %p",
 			task, pipe, task->pkts[pipe]);
-		core_taskdone_check(task);
+		core_taskdone_check(task, pipe, err);
 	}
 
 	if (mml_pkt_dump == 1)
@@ -1397,6 +1434,33 @@ static void core_config_pipe1_work(struct work_struct *work)
 
 	task = container_of(work, struct mml_task, work_config[1]);
 	core_config_pipe(task, 1);
+}
+
+/* Imported IOVAs must be valid for every DMA engine, including pipe 1.
+ * The dma-buf mapper would otherwise reuse the Y address for the UV plane.
+ */
+static int core_check_domain(struct mml_task *task)
+{
+	struct mml_frame_config *cfg = task->config;
+	struct iommu_domain *domain = iommu_get_domain_for_dev(task->buf.mapped_dev);
+	u32 pipe, i;
+
+	if (!domain)
+		return -EXDEV;
+	if (cfg->nocmd)
+		return -EOPNOTSUPP;
+	for (pipe = 0; pipe < (cfg->dual ? 2 : 1); pipe++) {
+		const struct mml_topology_path *path = cfg->path[pipe];
+
+		for (i = 0; i < path->node_cnt; i++) {
+			struct mml_comp *comp = path->nodes[i].comp;
+
+			if (has_cfg_op(comp, buf_map) &&
+			    iommu_get_domain_for_dev(comp->dev) != domain)
+				return -EXDEV;
+		}
+	}
+	return 0;
 }
 
 static void core_buffer_map(struct mml_task *task)
@@ -1425,8 +1489,13 @@ static void core_config_task(struct mml_task *task)
 	mml_msg("%s begin task %p config %p job %u",
 		__func__, task, cfg, jobid);
 
-	/* always set priority */
-	task->config->task_ops->kt_setsched(task->ctx);
+	/* Both direct and queued callers can reuse a completed task. */
+	atomic_set(&task->pipe_done, 0);
+	task->err = 0;
+	if (cfg->cfg_ops)
+		cfg->cfg_ops->get(cfg);
+	if (cfg->task_ops->kt_setsched)
+		cfg->task_ops->kt_setsched(task->ctx);
 
 	/* topology */
 	if (task->state == MML_TASK_INITIAL) {
@@ -1434,37 +1503,43 @@ static void core_config_task(struct mml_task *task)
 
 		/* topology will fill in path instance */
 		err = topology_select_path(cfg);
-		if (err < 0) {
-			mml_err("%s select path fail %d", __func__, err);
-			goto done;
-		}
+		if (err < 0)
+			goto fail;
 	}
 
-	/* before pipe1 start, make sure iova map from device by pipe0 */
-	core_buffer_map(task);
+	/* Complete all address checks before submitting either pipe. */
+	if (task->buf.mapped_dev) {
+		err = core_check_domain(task);
+		if (err)
+			goto fail;
+	} else {
+		core_buffer_map(task);
+	}
 
-	/* create dual work_thread[1] */
+	/* Hold a reference for adaptors where submit_done can race frame_done. */
+	if (cfg->task_ops->submit_done)
+		kref_get(&task->ref);
 	if (cfg->dual)
 		cfg->task_ops->queue(task, 1);
-
-	/* hold config in this task to avoid config release before call submit_done */
-	cfg->cfg_ops->get(cfg);
-
-	/* ref count to 2 thus destroy can be one of
-	 * submit done and frame done
-	 */
-	kref_get(&task->ref);
 
 	core_config_pipe(task, 0);
 
 	/* check single pipe or (dual) pipe 1 done then callback */
 	if (cfg->dual)
 		flush_work(&task->work_config[1]);
-	cfg->task_ops->submit_done(task);
+	if (cfg->task_ops->submit_done)
+		cfg->task_ops->submit_done(task);
+	goto done;
 
+fail:
+	/* No packet was submitted, so no IRQ can complete this frame. */
+	task->err = err;
+	core_signal_fence(task);
+	core_frame_done(task);
 done:
 	mml_mmp(config, MMPROFILE_FLAG_END, jobid, 0);
-	cfg->cfg_ops->put(cfg);
+	if (cfg->cfg_ops)
+		cfg->cfg_ops->put(cfg);
 	mml_trace_end();
 }
 
@@ -1535,8 +1610,7 @@ void mml_core_init_config(struct mml_frame_config *cfg)
 	INIT_LIST_HEAD(&cfg->await_tasks);
 	INIT_LIST_HEAD(&cfg->done_tasks);
 	mutex_init(&cfg->pipe_mutex);
-	/* create work_thread 0, wait thread */
-	cfg->wq_done = alloc_ordered_workqueue("mml_done", WORK_CPU_UNBOUND | WQ_HIGHPRI, 0);
+	cfg->wq_done = alloc_ordered_workqueue("mml_done", WQ_HIGHPRI | WQ_MEM_RECLAIM);
 }
 
 void mml_core_deinit_config(struct mml_frame_config *cfg)
@@ -1582,13 +1656,28 @@ void mml_core_config_task(struct mml_frame_config *cfg, struct mml_task *task)
 
 void mml_core_submit_task(struct mml_frame_config *cfg, struct mml_task *task)
 {
-	/* reset to 0 in case reuse task */
-	atomic_set(&task->pipe_done, 0);
-
 	if (task->state == MML_TASK_INITIAL)
 		core_update_out(cfg);
 
 	cfg->task_ops->queue(task, 0);
+}
+
+/* Cancel only this frame's packets after configuration has returned.
+ * CMDQ reports cancellation via the normal completion callback. A packet
+ * already being handled by its timeout worker is left to that worker.
+ */
+void mml_core_cancel_task(struct mml_task *task)
+{
+	struct mml_frame_config *cfg = task->config;
+	u32 pipe;
+
+	for (pipe = 0; pipe < (cfg->dual ? 2 : 1); pipe++) {
+		if (atomic_read(&task->pipe_done) & BIT(pipe))
+			continue;
+		if (task->pkts[pipe])
+			cmdq_mbox_thread_remove_task(cfg->path[pipe]->clt->chan,
+						     task->pkts[pipe]);
+	}
 }
 
 void mml_core_stop_racing(struct mml_frame_config *cfg, bool force)
