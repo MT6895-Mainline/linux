@@ -313,8 +313,9 @@ static void tp_parse_path(struct mml_dev *mml, struct mml_topology_path *path,
 		/* assign current engine */
 		path->nodes[i].id = eng;
 		path->nodes[i].comp = mml_dev_get_comp_by_id(mml, eng);
+		/* Leave paths requiring unpopulated engines unavailable. */
 		if (!path->nodes[i].comp)
-			mml_err("[topology]no comp idx:%hhu engine:%hhu", i, eng);
+			return;
 
 		/* assign reset bits for this path */
 		path->reset_bits |= 1LL << engine_reset_bit[eng];
@@ -568,8 +569,8 @@ static s32 tp_select(struct mml_topology_cache *cache,
 
 	tp_select_path(cache, cfg, path);
 
-	if (!path[0])
-		return -EPERM;
+	if (!path[0]->node_cnt || (cfg->dual && !path[1]->node_cnt))
+		return -ENODEV;
 
 	cfg->path[0] = path[0];
 	cfg->path[1] = path[1];

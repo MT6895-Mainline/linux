@@ -134,7 +134,7 @@ static void mml_qos_init(struct mml_dev *mml)
 	mutex_init(&tp->qos_mutex);
 
 	/* Create opp table from dts */
-	dev_pm_opp_of_add_table(dev);
+	devm_pm_opp_of_add_table(dev);
 
 	/* Get regulator instance by name. */
 	tp->reg = devm_regulator_get(dev, "dvfsrc-vcore");
@@ -158,7 +158,7 @@ static void mml_qos_init(struct mml_dev *mml)
 	}
 
 	i = 0;
-	while (!IS_ERR(opp = dev_pm_opp_find_freq_ceil(dev, &freq))) {
+	while (i < tp->opp_cnt && !IS_ERR(opp = dev_pm_opp_find_freq_ceil(dev, &freq))) {
 		/* available freq from table, store in MHz */
 		tp->opp_speeds[i] = (u32)div_u64(freq, 1000000);
 		tp->opp_volts[i] = dev_pm_opp_get_voltage(opp);
@@ -177,7 +177,7 @@ u32 mml_qos_update_tput(struct mml_dev *mml)
 	u32 tput = 0, i;
 	int volt, ret;
 
-	if (!tp || !tp->reg)
+	if (!tp || !tp->reg || !tp->opp_cnt)
 		return 0;
 
 	for (i = 0; i < ARRAY_SIZE(tp->path_clts); i++) {
@@ -203,10 +203,11 @@ u32 mml_qos_update_tput(struct mml_dev *mml)
 static void create_dev_topology_locked(struct mml_dev *mml)
 {
 	/* make sure topology ready before client can use mml */
-	if (!mml->topology) {
+	if (IS_ERR_OR_NULL(mml->topology)) {
 		mml->topology = mml_topology_create(mml, mml->pdev,
 			mml->cmdq_clts, mml->cmdq_clt_cnt);
-		mml_qos_init(mml);
+		if (!IS_ERR(mml->topology))
+			mml_qos_init(mml);
 	}
 	if (IS_ERR(mml->topology))
 		mml_err("topology create fail %ld", PTR_ERR(mml->topology));
@@ -350,6 +351,24 @@ static int comp_master_init(struct device *dev, struct mml_dev *mml)
 	ulong i;
 	int ret;
 
+	/* A device tree with only the memory-to-memory engines has sparse IDs. */
+	if (of_property_present(dev->of_node, "mediatek,components")) {
+		struct device_node *np;
+		int count = of_count_phandle_with_args(dev->of_node, "mediatek,components", NULL);
+
+		if (count <= 0)
+			return -EINVAL;
+		component_match_add(dev, &match, component_compare_dev, dev);
+		for (i = 0; i < count; i++) {
+			np = of_parse_phandle(dev->of_node, "mediatek,components", i);
+			if (!np)
+				return -EINVAL;
+			component_match_add_release(dev, &match, component_release_of,
+						    component_compare_of, np);
+		}
+		return component_master_add_with_match(dev, &mml_master_ops, match);
+	}
+
 	if (of_mml_read_comp_count(dev->of_node, &comp_count)) {
 		dev_err(dev, "no comp-count in dts node\n");
 		return -EINVAL;
@@ -379,6 +398,11 @@ static inline int of_mml_read_comp_name_index(const struct device_node *np,
 
 static const char *comp_clock_names = "comp-clock-names";
 
+static void mml_put_clk(void *data)
+{
+	clk_put(data);
+}
+
 static s32 comp_init(struct platform_device *pdev, struct mml_comp *comp,
 	const char *clkpropname)
 {
@@ -389,10 +413,19 @@ static s32 comp_init(struct platform_device *pdev, struct mml_comp *comp,
 	const char *clkname;
 	int i, ret;
 
-	comp->base = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
-	if (!res) {
-		dev_err(dev, "failed to get resource\n");
-		return -EINVAL;
+	comp->dev = dev;
+	/* MMLSYS shares its register range with the MDPSYS clock provider. */
+	if (of_property_present(node, "topology")) {
+		res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+		if (!res)
+			return -EINVAL;
+		comp->base = devm_ioremap(dev, res->start, resource_size(res));
+		if (!comp->base)
+			return -ENOMEM;
+	} else {
+		comp->base = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
+		if (IS_ERR(comp->base))
+			return PTR_ERR(comp->base);
 	}
 	comp->base_pa = res->start;
 
@@ -411,7 +444,7 @@ static s32 comp_init(struct platform_device *pdev, struct mml_comp *comp,
 				ret = -E2BIG;
 				break;
 			}
-			comp->clks[i] = of_clk_get_by_name(node, clkname);
+			comp->clks[i] = devm_clk_get(dev, clkname);
 			if (IS_ERR(comp->clks[i])) {
 				dev_err(dev, "failed to get clk %s in %s\n",
 					clkname, node->full_name);
@@ -426,8 +459,14 @@ static s32 comp_init(struct platform_device *pdev, struct mml_comp *comp,
 		/* get all clks as component */
 		for (i = 0; i < ARRAY_SIZE(comp->clks); i++) {
 			comp->clks[i] = of_clk_get(node, i);
-			if (IS_ERR(comp->clks[i]))
+			if (IS_ERR(comp->clks[i])) {
+				if (PTR_ERR(comp->clks[i]) == -EPROBE_DEFER)
+					return -EPROBE_DEFER;
 				break;
+			}
+			ret = devm_add_action_or_reset(dev, mml_put_clk, comp->clks[i]);
+			if (ret)
+				return ret;
 		}
 		if (!i)
 			dev_info(dev, "no clks in node %s\n", node->full_name);
@@ -480,7 +519,7 @@ s32 mml_subcomp_init(struct platform_device *comp_pdev,
 	if (!of_mml_read_comp_name_index(node, subcomponent, &comp->name)) {
 		ret = snprintf(name, sizeof(name), "%s-clock-names", comp->name);
 		if (ret >= sizeof(name)) {
-			dev_err(dev, "len:%d over name size:%d",
+			dev_err(dev, "len:%d over name size:%zu",
 				ret, sizeof(name));
 			name[sizeof(name) - 1] = '\0';
 		}
@@ -491,6 +530,16 @@ s32 mml_subcomp_init(struct platform_device *comp_pdev,
 	return comp_init(comp_pdev, comp, name_ptr);
 }
 EXPORT_SYMBOL_GPL(mml_subcomp_init);
+
+static void mml_put_device(void *data)
+{
+	put_device(data);
+}
+
+static void mml_put_icc(void *data)
+{
+	mtk_icc_put(data);
+}
 
 s32 mml_comp_init_larb(struct mml_comp *comp, struct device *dev)
 {
@@ -510,21 +559,25 @@ s32 mml_comp_init_larb(struct mml_comp *comp, struct device *dev)
 
 	larb_pdev = of_find_device_by_node(larb_args.np);
 	of_node_put(larb_args.np);
-	if (WARN_ON(!larb_pdev)) {
-		mml_log("%s no larb and defer", __func__);
+	if (!larb_pdev)
 		return -EPROBE_DEFER;
-	}
+	if (devm_add_action_or_reset(dev, mml_put_device, &larb_pdev->dev))
+		return -ENOMEM;
+	if (!device_is_bound(&larb_pdev->dev))
+		return -EPROBE_DEFER;
 	/* larb dev for smi api */
 	comp->larb_dev = &larb_pdev->dev;
 
 	/* also do mmqos and mmdvfs since dma component do init here */
 	comp->icc_path = of_mtk_icc_get(dev, "mml_dma");
+	if (PTR_ERR_OR_ZERO(comp->icc_path) == -EPROBE_DEFER)
+		return -EPROBE_DEFER;
 	if (IS_ERR_OR_NULL(comp->icc_path)) {
 		mml_err("%s not support qos", __func__);
 		comp->icc_path = NULL;
+		return 0;
 	}
-
-	return 0;
+	return devm_add_action_or_reset(dev, mml_put_icc, comp->icc_path);
 }
 
 s32 mml_comp_pw_enable(struct mml_comp *comp)
@@ -1040,18 +1093,6 @@ static int mml_probe(struct platform_device *pdev)
 	mml->sram_data.type = TP_BUFFER;
 	mml->sram_data.flag = FG_POWER;
 
-	ret = comp_master_init(dev, mml);
-	if (ret) {
-		dev_err(dev, "failed to initialize mml component master\n");
-		goto err_init_master;
-	}
-	mml->sys = mml_sys_create(pdev, &sys_comp_ops);
-	if (IS_ERR(mml->sys)) {
-		ret = PTR_ERR(mml->sys);
-		dev_err(dev, "failed to init mml sys: %d\n", ret);
-		goto err_sys_add;
-	}
-
 	thread_cnt = of_count_phandle_with_args(
 		dev->of_node, "mboxes", "#mbox-cells");
 	if (thread_cnt <= 0 || thread_cnt > MML_MAX_CMDQ_CLTS)
@@ -1076,37 +1117,44 @@ static int mml_probe(struct platform_device *pdev)
 	mml->cmdq_base = cmdq_register_device(dev);
 	for (i = 0; i < thread_cnt; i++) {
 		mml->cmdq_clts[i] = cmdq_mbox_create(dev, i);
-		if (IS_ERR(mml->cmdq_clts[i])) {
-			ret = PTR_ERR(mml->cmdq_clts[i]);
+		if (IS_ERR_OR_NULL(mml->cmdq_clts[i])) {
+			ret = PTR_ERR(mml->cmdq_clts[i]) ?: -EPROBE_DEFER;
 			dev_err(dev, "unable to create cmdq mbox on %p:%d err %d",
 				dev, i, ret);
 			mml->cmdq_clts[i] = NULL;
-			if (i == 0)
+			if (!i || of_property_present(dev->of_node, "mediatek,components"))
 				goto err_mbox_create;
-			else
-				break;
+			break;
 		}
 	}
 	mml->cmdq_clt_cnt = i;
 
-	platform_set_drvdata(pdev, mml);
-	dbg_probed = true;
+	mml->sys = mml_sys_create(pdev, &sys_comp_ops);
+	if (IS_ERR(mml->sys)) {
+		ret = PTR_ERR(mml->sys);
+		dev_err(dev, "failed to init mml sys: %d\n", ret);
+		goto err_mbox_create;
+	}
 
+	platform_set_drvdata(pdev, mml);
 	mml->wake_lock = wakeup_source_register(dev, "mml_pm_lock");
+	/* All components may already be present, so bind can run immediately. */
+	ret = comp_master_init(dev, mml);
+	if (ret) {
+		wakeup_source_unregister(mml->wake_lock);
+		mml_sys_destroy(pdev, mml->sys, &sys_comp_ops);
+		goto err_mbox_create;
+	}
+	dbg_probed = true;
 	mml_record_init(mml);
 	return 0;
 
 err_mbox_create:
-	mml_sys_destroy(pdev, mml->sys, &sys_comp_ops);
 	for (i = 0; i < MML_MAX_CMDQ_CLTS; i++)
 		if (mml->cmdq_clts[i]) {
 			cmdq_mbox_destroy(mml->cmdq_clts[i]);
 			mml->cmdq_clts[i] = NULL;
 		}
-err_sys_add:
-	comp_master_deinit(dev);
-err_init_master:
-	devm_kfree(dev, mml);
 	return ret;
 }
 
@@ -1114,13 +1162,14 @@ static void mml_remove(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct mml_dev *mml = platform_get_drvdata(pdev);
+	u32 i;
 
-	mml_sys_destroy(pdev, mml->sys, &sys_comp_ops);
 	comp_master_deinit(dev);
-	devm_kfree(dev, mml);
-
+	debugfs_remove(mml->record_entry);
+	mml_sys_destroy(pdev, mml->sys, &sys_comp_ops);
+	for (i = 0; i < mml->cmdq_clt_cnt; i++)
+		cmdq_mbox_destroy(mml->cmdq_clts[i]);
 	wakeup_source_unregister(mml->wake_lock);
-	return;
 }
 
 static int __maybe_unused mml_pm_suspend(struct device *dev)

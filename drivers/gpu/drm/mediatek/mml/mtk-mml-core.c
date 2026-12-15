@@ -106,7 +106,7 @@ int mml_topology_register_ip(const char *ip, const struct mml_topology_ops *op)
 {
 	struct topology_ip_node *tp_node = kzalloc(sizeof(*tp_node),
 						   GFP_KERNEL);
-	if (!ip) {
+	if (!tp_node) {
 		mml_err("fail to register ip %s", ip);
 		return -ENOMEM;
 	}
@@ -153,7 +153,7 @@ struct mml_topology_cache *mml_topology_create(struct mml_dev *mml,
 
 	err = of_property_read_string(pdev->dev.of_node, "topology", &ip);
 	if (err < 0) {
-		mml_err("fail to parse topology from dts %d");
+		mml_err("fail to parse topology from dts %d", err);
 		ip = "mt6893";
 	}
 
@@ -175,8 +175,13 @@ struct mml_topology_cache *mml_topology_create(struct mml_dev *mml,
 	}
 	mutex_unlock(&tp_mutex);
 
-	if (tp->op->init_cache)
-		tp->op->init_cache(mml, tp, clts, clt_cnt);
+	err = -EPROBE_DEFER;
+	if (tp->op)
+		err = tp->op->init_cache ? tp->op->init_cache(mml, tp, clts, clt_cnt) : 0;
+	if (err) {
+		devm_kfree(&pdev->dev, tp);
+		return ERR_PTR(err);
+	}
 
 	return tp;
 }
@@ -275,7 +280,7 @@ static s32 command_make(struct mml_task *task, u32 pipe)
 	s32 ret;
 
 	if (IS_ERR(pkt)) {
-		mml_err("%s fail err %d", __func__, PTR_ERR(pkt));
+		mml_err("%s fail err %ld", __func__, PTR_ERR(pkt));
 		return PTR_ERR(pkt);
 	}
 	task->pkts[pipe] = pkt;
@@ -1686,7 +1691,7 @@ static s32 mml_reuse_add_offset(struct mml_task_reuse *reuse,
 	off_begin = reuses->offs[reuses_idx].offset * reuses->offs[reuses_idx].cnt;
 	if (offset && offset == off_begin) {
 		if (!reuses->offs[reuses_idx].cnt)
-			mml_err("%s reuse idx %u no count offset %u", __func__, reuses_idx, offset);
+			mml_err("%s reuse idx %u no count offset %llu", __func__, reuses_idx, offset);
 		/* reduce current label since it can offset by previous */
 		reuse->label_idx--;
 		goto inc;

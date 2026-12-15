@@ -485,6 +485,7 @@ struct mml_comp_debug_ops {
 };
 
 struct mml_comp {
+	struct device *dev;
 	u32 id;
 	u32 sub_idx;
 	void __iomem *base;
