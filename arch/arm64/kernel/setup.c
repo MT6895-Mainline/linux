@@ -561,8 +561,14 @@ static int __init xaga_i2c_power_on(void)
 	 *   - SPI2_BCLK gate: perao0 @0x11036000+0x3c bit 19, active-low
 	 *     (enable = clear bit, mtk_clk_gate_ops_no_setclr).
 	 *   - SPI_SEL mux: topckgen CLK_CFG_7 @0x10000080 bits 16-18, set
-	 *     parent 0 (tck_26m = 26MHz) to match the fixed-clock stub; latch
-	 *     via CLK_CFG_UPDATE @0x10000004 bit 30 (TOP_MUX_SPI_SHIFT).
+	 *     parent 1 (univpll_d6_d2 = 208MHz) to match the fixed-clock
+	 *     stubs, which mt6895.dtsi now declares at 208MHz; latch via
+	 *     CLK_CFG_UPDATE @0x10000004 bit 30 (TOP_MUX_SPI_SHIFT).  Done
+	 *     here, before any SPI driver probes, so every controller's
+	 *     divider math uses the rate the hardware actually runs at.
+	 *     (Reparenting later, from the fingerprint driver, left spi_ck's
+	 *     cached rate at 26MHz and made the touch controller on spi2
+	 *     program a divider 8x too fast - probe failed with -22.)
 	 *   - SPI2 pins GPIO109(MI)/110(CSB)/111(MO)/112(CLK), mode 1:
 	 *     pin 109-111 -> reg 0x430, pin 112 -> reg 0x440; field bits
 	 *     (pin%8)*4 (109=20,110=24,111=28,112=0).
@@ -583,10 +589,10 @@ static int __init xaga_i2c_power_on(void)
 		void __iomem *top = ioremap(0x10000000, 0x1000);
 		if (top) {
 			v = readl(top + 0x80);
-			pr_info("XAGA-SPI: CLK_CFG_7=%#x spi_sel=%u (want 0=26M)\n",
+			pr_info("XAGA-SPI: CLK_CFG_7=%#x spi_sel=%u (want 1=univpll_d6_d2, 208 MHz)\n",
 				v, (v >> 16) & 0x7);
 			writel(0x70000, top + 0x88);	/* CLR bits 16-18 */
-			writel(0, top + 0x84);		/* SET parent 0 */
+			writel(1 << 16, top + 0x84);	/* SET parent 1 */
 			writel(BIT(30), top + 0x04);	/* CLK_CFG_UPDATE latch */
 			pr_info("XAGA-SPI: CLK_CFG_7 after=%#x\n",
 				readl(top + 0x80));
