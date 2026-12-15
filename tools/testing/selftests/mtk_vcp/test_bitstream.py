@@ -55,6 +55,10 @@ struct vdec_ctx {
     struct v4l2_pix_format_mplane src_fmt, dst_fmt;
     struct { void *cpu; size_t size; u64 dma; } bs;
     void *bs_snapshot, *decoder;
+    u8 sps_pps[128];
+    u32 bs_bytes, sps_pps_len, pool_count;
+    bool direct_capture;
+    struct { u64 cookie; bool queued; } surfaces[2];
     bool header, source_done, last_pending, wait_capture;
     unsigned source_sequence, prev_dst_planes, prev_dst_size[2];
     u64 source_cookie, next_cookie;
@@ -98,8 +102,9 @@ static struct v4l2_pix_format_mplane *queue_format(struct vdec_ctx *c, unsigned 
 static u64 ktime_get_ns(void) { return 0; }
 static void dma_wmb(void) {}
 static int mtk_vcp_vdec_start(void *dec, u64 cookie, u64 dma, u32 bytes,
-                              u32 capacity, u64 timestamp, u32 *changed)
+                              u32 capacity, u64 timestamp, u32 *changed, u64 *fb_cookie)
 {
+    *fb_cookie = 0;
     (void)dec; (void)cookie; (void)dma; (void)timestamp;
     assert(!owned && bytes <= capacity);
     assert(!memcmp(dma_bytes, snapshot, bytes));

@@ -6,13 +6,17 @@ GCC, Linux V4L2 UAPI headers, pthreads and address/undefined sanitizers
 required). The scripts extract actual driver C functions and tables.
 
 The layout oracle independently packs row-major MSBs and column-major
-low-bit pairs. It exercises all ten bits rather than accepting a +/-3
-threshold. The ownership test races both owners and covers re-entry,
-retained cleanup and externally running firmware.
+low-bit pairs. It exercises all ten bits with exact comparisons. The
+ownership test races two codec claims and verifies the shared reference
+count through re-entry, both release orders and restart.
 
-The capture test checks MM21 byte layout across strides, partial tile rows
-and unaligned views, format minimum/step bounds, and DMA-BUF CPU-access
-pairing, acquisition rollback and release failures across multiple planes.
+The capture test checks MM21 byte layout across padded output strides,
+partial tile rows and unaligned views. It covers format minimum and step
+bounds, DMA-BUF CPU access, rollback and multi-plane release failures.
+
+test_mml.py runs the MML task and callback logic with simulated CMDQ events.
+It checks both DMA domains before submission, early failure notification,
+duplicate or reordered callbacks, task reuse and per-packet cancellation.
 
 test_bitstream.py exercises the actual OUTPUT buffer_prepare and submit_source
 paths with an exporter shim that makes producer data visible only on begin
@@ -25,19 +29,27 @@ test_headers.py runs the actual header parser, event collector and worker
 with synchronous and delayed firmware release events. Repeated incomplete
 headers, stop/resume (including release coincident with stop), timeouts,
 watchdog errors and incorrect cookies must preserve the pending buffer and
-prevent a second submission until the first input has been released. These
-are deterministic host fault injections, not firmware execution.
+prevent a second submission until the first input has been released. The
+EOS test verifies that the worker waits for the pending linear conversion
+before publishing end of stream. These tests simulate firmware events
+on the host.
 
 test_encoder_caps.py exercises ENUM_FMT, TRY_FMT and S_FMT using each of the
-seven platform data entries and all nine raw input formats. Unsupported
+seven platform data entries and all twelve raw input formats. It also
+checks the UV offset for a 1080-line source in a 1088-line buffer. Unsupported
 legacy formats must negotiate back to NV12M. It also checks the actual
 HEADER_MODE registration expression for both backends. The geometry and
 control-framework shims do not replace encoding or control ioctl tests on
 the corresponding SoCs.
 
-On the phone, build ownership_probe.c with -O2 -Wall -Wextra -Werror,
-then run under a 30-second timeout with encoder and decoder device paths.
-It verifies early decoder reservations, both codec startup orders,
-same-handle retry and ten simultaneous starts. It does not queue frames.
+test_encoder_ring.py runs the VENC completion consumer and submission ACK
+handler with simulated notifications. It covers an empty ACK, a callback
+during the wait, a callback at the timeout boundary, a missing notification,
+independent frame and bitstream returns, ring wrap and malformed batches.
+
+On Rubens, run /mnt/sysmod/glue/scripts/rubens-vcodec-test to check MML
+output against a software decode and verify the completion counter.
+The legacy ownership_probe.c expects exclusive reservations on older
+kernels without shared VCP references. It does not queue frames.
 Full decode/encode tests must separately check pixels, per-picture PTS,
 drain, DRC, fault cleanup and the current module/kernel build identity.

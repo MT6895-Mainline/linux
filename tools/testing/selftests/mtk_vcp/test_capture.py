@@ -62,19 +62,21 @@ static void dma_sync_sgtable_for_device(void *dev, struct sg_table *s, int d)
 TEST = r'''
 static void layout(unsigned w, unsigned h, unsigned th, unsigned misalign)
 {
-    size_t n=(size_t)w*h, tiled=(size_t)w*((h+th-1)/th)*th;
+    unsigned pitch=(w+63)&~63U;
+    size_t n=(size_t)pitch*h, tiled=(size_t)w*((h+th-1)/th)*th;
     u8 *src=malloc(tiled+misalign), *dst=malloc(n+misalign), *expected=malloc(n);
     assert(src && dst && expected);
+    memset(dst,0xa5,n+misalign); memset(expected,0xa5,n);
     for(size_t i=0;i<tiled;i++) src[misalign+i]=(i*37+i/251)%256;
     for(unsigned y=0;y<h;y++) for(unsigned x=0;x<w;x++)
-        expected[(size_t)y*w+x]=src[misalign+((size_t)(y/th)*(w/16)+x/16)*th*16+(y%th)*16+x%16];
-    detile(dst+misalign,src+misalign,w,h,th);
+        expected[(size_t)y*pitch+x]=src[misalign+((size_t)(y/th)*(w/16)+x/16)*th*16+(y%th)*16+x%16];
+    detile(dst+misalign,src+misalign,w,pitch,h,th);
     assert(!memcmp(dst+misalign,expected,n));
     free(src); free(dst); free(expected);
 }
 int main(void)
 {
-    const unsigned widths[]={16,32,320,1280,1920,3840,4096};
+    const unsigned widths[]={16,32,320,864,1280,1920,2464,3840,4096};
     const unsigned heights[]={1,15,16,31,32,64,736,2176};
     for(unsigned i=0;i<sizeof(widths)/sizeof(widths[0]);i++)
         for(unsigned j=0;j<sizeof(heights)/sizeof(heights[0]);j++)
@@ -103,7 +105,7 @@ int main(void)
     assert(!owned[0] && !owned[1]);
     end_fail=-1;
     assert(!capture_sync(&v,true) && !capture_sync(&v,false));
-    puts("PASS: MM21 224 layouts, dimension bounds, imported CPU access/rollback under ASan/UBSan");
+    puts("PASS: MM21 288 layouts, dimension bounds, imported CPU access/rollback under ASan/UBSan");
 }
 '''
 
