@@ -17,6 +17,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/debugfs.h>
 #include <linux/minmax.h>
+#include <linux/soc/mediatek/mtk-mml.h>
 
 #include <soc/mediatek/smi.h>
 #include <linux/soc/mediatek/mtk-cmdq-ext.h>
@@ -54,6 +55,11 @@ struct mml_record {
 #define MML_RECORD_NUM		(1 << 9)
 #define MML_RECORD_NUM_MASK	(MML_RECORD_NUM - 1)
 
+struct mtk_mml_client {
+	struct device *dev;
+	struct device *supplier;
+};
+
 struct mml_dev {
 	struct platform_device *pdev;
 	struct mml_comp *comps[MML_MAX_COMPONENTS];
@@ -68,6 +74,9 @@ struct mml_dev {
 	struct mml_dle_ctx *dle_ctx;
 	struct mml_topology_cache *topology;
 	struct mutex ctx_mutex;
+	bool bound;
+	struct mml_m2m *m2m;
+	atomic64_t mm21_frames;
 	struct mutex clock_mutex;
 
 	/* sram operation */
@@ -311,11 +320,27 @@ EXPORT_SYMBOL_GPL(mml_dev_get_comp_by_id);
 
 static int master_bind(struct device *dev)
 {
-	return component_bind_all(dev, NULL);
+	struct mml_dev *mml = dev_get_drvdata(dev);
+	int ret = component_bind_all(dev, NULL);
+
+	if (!ret) {
+		guard(mutex)(&mml->ctx_mutex);
+		mml->bound = true;
+	}
+	return ret;
 }
 
 static void master_unbind(struct device *dev)
 {
+	struct mml_dev *mml = dev_get_drvdata(dev);
+
+	/* Drain synchronous clients before dropping the cached path nodes. */
+	mutex_lock(&mml->ctx_mutex);
+	mml->bound = false;
+	mml_m2m_destroy(mml->m2m);
+	mml->m2m = NULL;
+	mml->topology = NULL;
+	mutex_unlock(&mml->ctx_mutex);
 	component_unbind_all(dev, NULL);
 }
 
@@ -1203,16 +1228,79 @@ static const struct dev_pm_ops mml_pm_ops = {
 	SET_RUNTIME_PM_OPS(mml_pm_suspend, mml_pm_resume, NULL)
 };
 
+static ssize_t mm21_frames_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct mml_dev *mml = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%lld\n", atomic64_read(&mml->mm21_frames));
+}
+static DEVICE_ATTR_RO(mm21_frames);
+
+static struct attribute *mml_attrs[] = {
+	&dev_attr_mm21_frames.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(mml);
+
 static struct platform_driver mtk_mml_driver = {
 	.probe = mml_probe,
 	.remove = mml_remove,
 	.driver = {
 		.name = "mediatek-mml",
+		.dev_groups = mml_groups,
 		.owner = THIS_MODULE,
 		.pm = &mml_pm_ops,
 		.of_match_table = mtk_mml_of_ids,
 	},
 };
+
+struct mtk_mml_client *devm_mtk_mml_get(struct device *dev)
+{
+	struct device_node *np __free(device_node) =
+		of_parse_phandle(dev->of_node, "mediatek,mml", 0);
+	struct platform_device *pdev;
+	struct mtk_mml_client *client;
+
+	if (!of_device_is_available(np))
+		return NULL;
+	client = devm_kzalloc(dev, sizeof(*client), GFP_KERNEL);
+	if (!client)
+		return NULL;
+	pdev = of_find_device_by_node(np);
+	if (!pdev || devm_add_action_or_reset(dev, mml_put_device, &pdev->dev))
+		return NULL;
+	client->dev = dev;
+	client->supplier = &pdev->dev;
+	return client;
+}
+EXPORT_SYMBOL_GPL(devm_mtk_mml_get);
+
+int mtk_mml_mm21_to_nv12(struct mtk_mml_client *client,
+			 const struct mtk_mml_mm21_frame *frame)
+{
+	struct device *dev = client->supplier;
+	struct mml_dev *mml;
+	int ret;
+
+	/* The supplier can bind after the consumer, or be removed independently. */
+	guard(device)(dev);
+	if (dev->driver != &mtk_mml_driver.driver)
+		return -ENODEV;
+	mml = dev_get_drvdata(dev);
+	guard(mutex)(&mml->ctx_mutex);
+	if (!mml->bound)
+		return -ENODEV;
+	create_dev_topology_locked(mml);
+	if (IS_ERR(mml->topology))
+		return PTR_ERR(mml->topology);
+	ret = mml_m2m_convert(mml, &mml->m2m, client->dev, frame);
+	if (!ret)
+		atomic64_inc(&mml->mm21_frames);
+	else
+		dev_warn_ratelimited(dev, "MM21 conversion failed: %d\n", ret);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(mtk_mml_mm21_to_nv12);
 
 static struct platform_driver *mml_drivers[] = {
 	&mtk_mml_driver,

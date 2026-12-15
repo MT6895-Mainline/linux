@@ -533,6 +533,10 @@ static inline bool tp_need_dual(struct mml_frame_config *cfg)
 	if (cfg->info.mode == MML_MODE_RACING)
 		return true;
 
+	if (src->format == MML_FMT_BLK && cfg->info.dest[0].data.format == MML_FMT_NV12 &&
+	    src->width >= 1280 && !tp_need_resize(&cfg->info))
+		return true;
+
 	if (src->width * src->height < MML_DUAL_FRAME)
 		return false;
 

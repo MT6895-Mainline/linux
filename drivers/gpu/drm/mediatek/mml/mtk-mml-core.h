@@ -684,7 +684,13 @@ void mml_core_init_config(struct mml_frame_config *cfg);
  */
 void mml_core_deinit_config(struct mml_frame_config *cfg);
 
+struct mml_m2m;
+struct mtk_mml_mm21_frame;
+
 void mml_core_cancel_task(struct mml_task *task);
+int mml_m2m_convert(struct mml_dev *mml, struct mml_m2m **ctx, struct device *client,
+		    const struct mtk_mml_mm21_frame *frame);
+void mml_m2m_destroy(struct mml_m2m *ctx);
 
 /**
  * mml_core_config_task - config the task in current thread

@@ -31,6 +31,7 @@ mtk-mml-legacy-objs := mtk-mml.o
 
 mtk-mml-objs += mtk-mml-driver.o
 mtk-mml-objs += mtk-mml-core.o
+mtk-mml-objs += mtk-mml-m2m.o
 mtk-mml-objs += mtk-mml-tile.o
 mtk-mml-objs += mtk-mml-pq-core.o
 mtk-mml-objs += mtk-mml-drm-adaptor.o

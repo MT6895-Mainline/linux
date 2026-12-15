@@ -316,6 +316,7 @@ struct rdma_data {
 	u32 tile_width;
 	u8 rb_swap;	/* version for rb channel swap behavior */
 	bool write_sec_reg;
+	bool uniform_format;
 
 	/* threshold golden setting for racing mode */
 	struct rdma_golden golden[GOLDEN_FMT_TOTAL];
@@ -353,6 +354,7 @@ static const struct rdma_data mt6879_rdma_data = {
 };
 
 static const struct rdma_data mt6895_rdma0_data = {
+	.uniform_format = true,
 	.tile_width = 1344,
 	.rb_swap = 1,
 	.write_sec_reg = false,
@@ -373,6 +375,7 @@ static const struct rdma_data mt6895_rdma0_data = {
 };
 
 static const struct rdma_data mt6895_rdma1_data = {
+	.uniform_format = true,
 	.tile_width = 896,
 	.rb_swap = 1,
 	.write_sec_reg = false,
@@ -1057,6 +1060,7 @@ static s32 rdma_config_frame(struct mml_comp *comp, struct mml_task *task,
 		}
 	}
 
+	/* MT6895 needs uniform format codes even after a power cycle. */
 	cmdq_pkt_write(pkt, NULL, base_pa + RDMA_SRC_CON,
 		       (rdma_frm->hw_fmt << 0) +
 		       (filterMode << 9) +
@@ -1064,11 +1068,12 @@ static s32 rdma_config_frame(struct mml_comp *comp, struct mml_task *task,
 		       (rdma_frm->field << 12) +
 		       (in_swap << 14) +
 		       (rdma_frm->blk << 15) +
+		       (rdma->data->uniform_format << 17) +
 		       (bit_number << 18) +
 		       (rdma_frm->blk_tile << 23) +
 		       (0 << 24) +
 		       (cfg->alpharot << 25),
-		       0x038cfe0f);
+		       0x038cfe0f | (rdma->data->uniform_format << 17));
 
 	write_mask |= 0xb0000000 | 0x0643000;
 	if (rdma_frm->blk_10bit)
