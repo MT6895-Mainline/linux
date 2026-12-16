@@ -28,9 +28,6 @@
 	model = "Xiaomi Redmi K50";
 	compatible = "xiaomi,rubens", "mediatek,mt6895";
 
-	/* Xaga's fingerprint device references the FPC SPI node removed below. */
-	/delete-node/ fingerprint;
-
 	chosen {
 		/* Keep the panel console from blanking after 10 idle minutes. */
 		/*
@@ -439,12 +436,33 @@
 	regulator-max-microvolt = <3000000>;
 };
 
+/* The FPC1542 uses the dedicated VFP supply. VIBR powers the display. */
+&fingerprint {
+	vdd-supply = <&mt6368_vfp>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&rubens_fp_pins>;
+};
+
 /* Command-mode TE input used by the v2 DSI driver. */
 &pio {
 	/* The base SoC file carries the xaga NT36672C groups under these names. */
 	/delete-node/ ts-int-active;
 	/delete-node/ ts-int-suspend;
 	/delete-node/ ts-spi-mode;
+
+	rubens_fp_pins: fp-pins {
+		pins-reset {
+			pinmux = <PINMUX_GPIO216__FUNC_GPIO216>;
+			bias-disable;
+		};
+
+		pins-irq {
+			pinmux = <PINMUX_GPIO136__FUNC_GPIO136>;
+			bias-pull-up;
+			input-enable;
+			input-schmitt-enable;
+		};
+	};
 
 	rubens_lcm_dsi_te: lcm-dsi-te {
 		pins_cmd_dat {
@@ -605,4 +623,3 @@
 &sc8561_master { status = "disabled"; };
 &sc8561_slave { status = "disabled"; };
 &i2c3 { /delete-node/ nfc@28; };
-&spi3 { status = "disabled"; /delete-node/ fpc@0; };
