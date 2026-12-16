@@ -1565,6 +1565,15 @@ int32_t btmtk_intcmd_send_connfem_cmd(void)
 	return p_inter_cmd->result;
 }
 
+/* The BTIF command-complete filter only signals a registered callback. */
+static int btmtk_radio_complete(u8 *evt, int len)
+{
+	if (len < 6 || evt[5] != HCI_EVT_CC_STATUS_SUCCESS)
+		BTMTK_WARN("Set radio parameters failed");
+
+	return 0;
+}
+
 /* btmtk_set_power_on
  *
  *    BT On flow including all steps exclude BT func on commaond
@@ -1784,7 +1793,8 @@ int32_t btmtk_set_power_on(struct hci_dev *hdev, u_int8_t for_precal)
 			0x08, 0x00, 0x00, 0x00, 0x06, 0x09, 0x00, 0x00
 		};
 
-		btmtk_btif_internal_trx(cmd_radio, sizeof(cmd_radio), NULL, FALSE, TRUE);
+		btmtk_btif_internal_trx(cmd_radio, sizeof(cmd_radio),
+					btmtk_radio_complete, FALSE, TRUE);
 		if (!btmtk_inttrx_DynamicAdjustTxPower(HCI_CMD_DY_ADJ_PWR_QUERY, 0, NULL, TRUE) &&
 		    cif_dev->dy_pwr.dy_max_dbm > cif_dev->dy_pwr.dy_min_dbm)
 			btmtk_inttrx_DynamicAdjustTxPower(HCI_CMD_DY_ADJ_PWR_SET,
