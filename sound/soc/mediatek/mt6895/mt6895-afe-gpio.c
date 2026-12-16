@@ -140,7 +140,7 @@ static int mt6895_afe_gpio_mtkaif_update(struct mtk_base_afe *afe)
 	bool active = afe_priv->mtkaif_dl_active ||
 		      afe_priv->mtkaif_ul_active;
 
-	/* mtkaif_ul_on carries every lane (CLK/SYNC/MOSI0-2/MISO0-1);
+	/* mtkaif_ul_on carries every lane (CLK/SYNC/MOSI0-2/MISO0-2);
 	 * mtkaif_ul_off returns them all to GPIO mode.
 	 */
 	return mt6895_afe_gpio_select(afe, active ?

@@ -423,18 +423,6 @@
 	};
 };
 
-&ssusb {
-	compatible = "mediatek,mtu3", "mediatek,mt6895-mtu3";
-	wakeup-source;
-	mediatek,syscon-wakeup = <&pericfg_ao 0x200 0x67>;
-	/* The PHY 3.3V rail is the real MT6368 VUSB, not the fixed stub. */
-	vusb33-supply = <&mt6368_vusb>;
-};
-
-&usb_host {
-	vusb33-supply = <&mt6368_vusb>;
-};
-
 /* Live Rubens GPUEB shared window (mblock-39-me_GPUEB_SHARED). */
 &gpueb {
 	gpueb_mem_addr = <0x0 0x7c300000>;
@@ -537,22 +525,6 @@
 	goodix,dynamic-tdm;
 	irq-gpio = <&pio 25 GPIO_ACTIVE_HIGH>;
 	spk-sw-gpio = <&pio 160 GPIO_ACTIVE_HIGH>;
-};
-
-&mtkaif_ul_off {
-	pins_dat {
-		pinmux = <PINMUX_GPIO209__FUNC_GPIO209>,
-			 <PINMUX_GPIO210__FUNC_GPIO210>,
-			 <PINMUX_GPIO211__FUNC_GPIO211>;
-	};
-};
-
-&mtkaif_ul_on {
-	pins_dat {
-		pinmux = <PINMUX_GPIO209__FUNC_AUD_DAT_MISO0>,
-			 <PINMUX_GPIO210__FUNC_AUD_DAT_MISO1>,
-			 <PINMUX_GPIO211__FUNC_AUD_DAT_MISO2>;
-	};
 };
 
 &i2c1 {

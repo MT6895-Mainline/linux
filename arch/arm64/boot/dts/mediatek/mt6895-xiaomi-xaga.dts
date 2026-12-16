@@ -99,15 +99,6 @@
 				 00 60 ff 50];
 	};
 
-	/* USB gadget 3.3V rail (mtu3 requires vusb33-supply; LK powers it) */
-	vusb33: regulator-vusb33 {
-		compatible = "regulator-fixed";
-		regulator-name = "vusb33";
-		regulator-min-microvolt = <3300000>;
-		regulator-max-microvolt = <3300000>;
-		regulator-always-on;
-	};
-
 	/*
 	 * simple-framebuffer left behind by LK. Placed at root level (not under
 	 * /chosen) because LK rewrites /chosen and would drop it.
@@ -635,13 +626,16 @@
 
 /* MT6375 TCPM reports attachment and controls the OTG power supply. */
 &ssusb {
+	compatible = "mediatek,mt6895-mtu3", "mediatek,mtu3";
 	status = "okay";
 	dr_mode = "otg";
 	maximum-speed = "high-speed";
 	usb-role-switch;
 	mediatek,force-vbus;
 	role-switch-default-mode = "peripheral";
-	vusb33-supply = <&vusb33>;
+	wakeup-source;
+	mediatek,syscon-wakeup = <&pericfg_ao 0x200 103>;
+	vusb33-supply = <&mt6368_vusb>;
 	vbus-supply = <&otg_vbus>;
 
 	port {
@@ -654,7 +648,7 @@
 &usb_host {
 	status = "okay";
 	role-switch-default-mode = "peripheral";
-	vusb33-supply = <&vusb33>;
+	vusb33-supply = <&mt6368_vusb>;
 };
 
 &usbphy {
@@ -1046,7 +1040,8 @@ input-enable;
 bias-pull-down;
 };
 pins_dat {
-pinmux = <PINMUX_GPIO209__FUNC_GPIO209>, <PINMUX_GPIO210__FUNC_GPIO210>;
+pinmux = <PINMUX_GPIO209__FUNC_GPIO209>, <PINMUX_GPIO210__FUNC_GPIO210>,
+	 <PINMUX_GPIO211__FUNC_GPIO211>;
 input-enable;
 bias-pull-down;
 };
@@ -1065,7 +1060,8 @@ input-schmitt-enable;
 bias-disable;
 };
 pins_dat {
-pinmux = <PINMUX_GPIO209__FUNC_AUD_DAT_MISO0>, <PINMUX_GPIO210__FUNC_AUD_DAT_MISO1>;
+pinmux = <PINMUX_GPIO209__FUNC_AUD_DAT_MISO0>, <PINMUX_GPIO210__FUNC_AUD_DAT_MISO1>,
+	 <PINMUX_GPIO211__FUNC_AUD_DAT_MISO2>;
 input-schmitt-enable;
 bias-disable;
 };
