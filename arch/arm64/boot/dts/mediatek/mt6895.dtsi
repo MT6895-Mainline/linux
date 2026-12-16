@@ -1417,6 +1417,28 @@
 			status = "disabled";
 		};
 
+		pwm: pwm@11008000 {
+			compatible = "mediatek,mt6895-pwm";
+			reg = <0x11008000 0x1000>;
+			#pwm-cells = <2>;
+			interrupts = <GIC_SPI 196 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&pericfg_ao CLK_PERAOP_0_PWM_HCLK>,
+				 <&pericfg_ao CLK_PERAOP_0_PWM_BCLK>,
+				 <&pericfg_ao CLK_PERAOP_0_PWM_FBCLK1>,
+				 <&pericfg_ao CLK_PERAOP_0_PWM_FBCLK2>,
+				 <&pericfg_ao CLK_PERAOP_0_PWM_FBCLK3>,
+				 <&pericfg_ao CLK_PERAOP_0_PWM_FBCLK4>;
+			clock-names = "top", "main", "pwm1", "pwm2", "pwm3", "pwm4";
+			assigned-clocks = <&pericfg_ao CLK_PERAOP_0_PWM_BCLK>,
+					  <&pericfg_ao CLK_PERAOP_0_PWM_FBCLK1>,
+					  <&pericfg_ao CLK_PERAOP_0_PWM_FBCLK2>,
+					  <&pericfg_ao CLK_PERAOP_0_PWM_FBCLK3>,
+					  <&pericfg_ao CLK_PERAOP_0_PWM_FBCLK4>;
+			assigned-clock-parents = <&clk26m>, <&clk26m>, <&clk26m>,
+						 <&clk26m>, <&clk26m>;
+			status = "disabled";
+		};
+
 		pericfg_ao: syscon@11036000 {
 			compatible = "mediatek,mt6895-pericfg-ao", "syscon";
 			reg = <0x11036000 0x1000>;
