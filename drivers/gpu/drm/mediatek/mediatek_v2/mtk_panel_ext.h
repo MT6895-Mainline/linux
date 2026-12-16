@@ -631,6 +631,8 @@ struct mtk_panel_funcs {
 	int (*fod_state_check)(void *dsi_drv, dcs_write_gce cb, void *handle);
 	int (*set_peak_hdr_status)(struct mtk_dsi *dsi, int status);
 #endif
+	/* Optional command-mode blanking with DSI powered across CRTC stop/start. */
+	void (*set_blank)(struct mtk_dsi *dsi, dcs_write_gce write, bool blank);
 };
 
 void mtk_panel_init(struct mtk_panel_ctx *ctx);

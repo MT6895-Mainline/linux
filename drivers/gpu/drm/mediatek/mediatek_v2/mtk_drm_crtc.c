@@ -4815,8 +4815,11 @@ void mtk_crtc_start_trig_loop(struct drm_crtc *crtc)
 	mtk_crtc->trig_loop_cmdq_handle = cmdq_pkt_create(
 		mtk_crtc->gce_obj.client[CLIENT_TRIG_LOOP]);
 	cmdq_handle = mtk_crtc->trig_loop_cmdq_handle;
-	if (priv->data->mmsys_id == MMSYS_MT6879) {
-		//workaround for gce can't wait dsi te event done
+	if (priv->data->mmsys_id == MMSYS_MT6879 ||
+	    (priv->data->mmsys_id == MMSYS_MT6895 &&
+	     mtk_crtc_is_frame_trigger_mode(crtc) &&
+	     of_machine_is_compatible("xiaomi,rubens"))) {
+		/* Route the panel TE event to GCE. */
 		cmdq_set_outpin_event(mtk_crtc->gce_obj.client[CLIENT_TRIG_LOOP],
 				true);
 	}
@@ -5902,6 +5905,24 @@ void mtk_crtc_stop_ddp(struct mtk_drm_crtc *mtk_crtc,
 	}
 }
 
+static void mtk_crtc_flush_stop(struct mtk_drm_crtc *mtk_crtc,
+				struct cmdq_pkt *handle)
+{
+	struct mtk_ddp_comp *output;
+
+	/*
+	 * The component stop callbacks only build the packet. A panel that
+	 * supplies TE must stay awake until the queued EOF wait has completed.
+	 */
+	if (cmdq_pkt_flush(handle))
+		return;
+
+	output = mtk_ddp_comp_request_output(mtk_crtc);
+	if (output && !output->blank_mode &&
+	    mtk_ddp_comp_get_type(output->id) == MTK_DSI)
+		mtk_dsi_finish_blank(output);
+}
+
 /* Stop trig loop and stop all modules in this CRTC */
 void mtk_crtc_stop(struct mtk_drm_crtc *mtk_crtc, bool need_wait)
 {
@@ -5981,7 +6002,7 @@ skip:
 		mml_drm_racing_stop_sync(mml_ctx, cmdq_handle);
 	}
 
-	cmdq_pkt_flush(cmdq_handle);
+	mtk_crtc_flush_stop(mtk_crtc, cmdq_handle);
 	if (cmdq_handle != NULL)
 		cmdq_pkt_destroy(cmdq_handle);
 	else
@@ -12467,7 +12488,7 @@ skip:
 	/* 2. stop all modules in this CRTC */
 	mtk_crtc_stop_ddp(mtk_crtc, cmdq_handle);
 
-	cmdq_pkt_flush(cmdq_handle);
+	mtk_crtc_flush_stop(mtk_crtc, cmdq_handle);
 	cmdq_pkt_destroy(cmdq_handle);
 
 	/* 3. stop trig loop  */

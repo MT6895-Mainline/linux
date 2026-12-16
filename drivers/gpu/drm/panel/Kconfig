@@ -1450,6 +1450,7 @@ config DRM_PANEL_L16_36_02_0B_DSC_VDO
 
 config DRM_PANEL_L11A_38_0A_0A_DSC_CMD
 	tristate "DRM_PANEL_L11A_38_0A_0A_DSC_CMD panel"
+	depends on DRM_MEDIATEK && MI_DISP
 	depends on OF
 	depends on DRM_MIPI_DSI
 	depends on BACKLIGHT_CLASS_DEVICE

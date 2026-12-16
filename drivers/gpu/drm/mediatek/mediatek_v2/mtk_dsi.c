@@ -445,6 +445,8 @@ struct mtk_dsi {
 	int clk_refcnt;
 	bool output_en;
 	bool doze_enabled;
+	bool panel_off_pending;
+	bool panel_was_off;
 	u32 irq_data;
 	wait_queue_head_t irq_wait_queue;
 	struct mtk_dsi_driver_data *driver_data;
@@ -2709,6 +2711,12 @@ static void mtk_dsi_disable_vfp_early_stop(struct mtk_dsi *dsi, struct cmdq_pkt 
 
 
 /***********************Msync 2.0 function end************************/
+static bool mtk_dsi_can_blank(struct mtk_dsi *dsi)
+{
+	return !dsi->is_slave && dsi->panel && dsi->ext && dsi->ext->funcs &&
+	       dsi->ext->funcs->set_blank && mtk_dsi_is_cmd_mode(&dsi->ddp_comp);
+}
+
 static void mtk_output_dsi_enable(struct mtk_dsi *dsi,
 	int force_lcm_update)
 {
@@ -2747,6 +2755,13 @@ static void mtk_output_dsi_enable(struct mtk_dsi *dsi,
 			mtk_dsi_post_cmd(dsi, crtc);
 		} else
 			DDPINFO("dsi is initialized\n");
+
+		/* The link stayed on, but DRM disabled the panel and backlight. */
+		if (!new_doze_state && mtk_dsi_can_blank(dsi)) {
+			dsi->panel_off_pending = false;
+			if (!dsi->panel->enabled)
+				drm_panel_enable(dsi->panel);
+		}
 		return;
 	}
 
@@ -3101,6 +3116,11 @@ static void mtk_output_dsi_disable(struct mtk_dsi *dsi,
 	/* 3. turn off panel or set to doze mode */
 	if (dsi->panel) {
 		if (!new_doze_state || force_lcm_update) {
+			/* Keep TE running until CRTC stop has waited for STREAM_EOF. */
+			if (!new_doze_state && mtk_dsi_can_blank(dsi)) {
+				dsi->panel_off_pending = true;
+				return;
+			}
 			drm_panel_unprepare(dsi->panel);
 #ifdef CONFIG_MI_DISP
 			mi_dsi_panel_mi_cfg_state_update(dsi, MI_DISP_DPMS_POWERDOWN);
@@ -3159,6 +3179,8 @@ static void mtk_output_dsi_disable(struct mtk_dsi *dsi,
 		mtk_dsi_poweroff(dsi->slave_dsi);
 	}
 	dsi->output_en = false;
+	dsi->panel_off_pending = false;
+	dsi->panel_was_off = false;
 	dsi->doze_enabled = new_doze_state;
 	DDPINFO("%s-\n", __func__);
 }
@@ -8396,7 +8418,37 @@ static int mtk_dsi_io_cmd(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle,
 	return 0;
 }
 
+void mtk_dsi_finish_blank(struct mtk_ddp_comp *comp)
+{
+	struct mtk_dsi *dsi = container_of(comp, struct mtk_dsi, ddp_comp);
+
+	if (!dsi->panel_off_pending || !mtk_dsi_can_blank(dsi))
+		return;
+
+	dsi->panel_off_pending = false;
+	if (dsi->panel_was_off)
+		return;
+	dsi->ext->funcs->set_blank(dsi, mipi_dsi_dcs_write_gce2, true);
+	dsi->panel_was_off = true;
+}
+
+static void mtk_dsi_ddp_start(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
+{
+	struct mtk_dsi *dsi = container_of(comp, struct mtk_dsi, ddp_comp);
+
+	if (!mtk_dsi_can_blank(dsi))
+		return;
+
+	if (dsi->panel_was_off) {
+		dsi->panel_was_off = false;
+		dsi->ext->funcs->set_blank(dsi, mipi_dsi_dcs_write_gce2, false);
+	} else if (!dsi->output_en && dsi->encoder.crtc) {
+		mtk_output_dsi_enable(dsi, false);
+	}
+}
+
 static const struct mtk_ddp_comp_funcs mtk_dsi_funcs = {
+	.start = mtk_dsi_ddp_start,
 	.prepare = mtk_dsi_ddp_prepare,
 	.unprepare = mtk_dsi_ddp_unprepare,
 	.config_trigger = mtk_dsi_config_trigger,

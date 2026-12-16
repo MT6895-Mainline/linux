@@ -153,7 +153,6 @@ static int rubens_panel_prepare(struct drm_panel *panel)
 	struct rubens_panel *ctx = to_rubens_panel(panel);
 	int ret;
 
-	pr_info("XAGA-PANEL: rubens prepare prepared=%d\n", ctx->prepared);
 	if (ctx->prepared)
 		return 0;
 
@@ -182,7 +181,6 @@ static int rubens_panel_prepare(struct drm_panel *panel)
 		goto power_down;
 	}
 	ctx->prepared = true;
-	pr_info("XAGA-PANEL: rubens prepare done err=%d\n", ctx->error);
 	return 0;
 
 power_down:
@@ -198,7 +196,6 @@ static int rubens_panel_unprepare(struct drm_panel *panel)
 {
 	struct rubens_panel *ctx = to_rubens_panel(panel);
 
-	pr_info("XAGA-PANEL: rubens unprepare prepared=%d\n", ctx->prepared);
 	if (!ctx->prepared)
 		return 0;
 
@@ -366,8 +363,6 @@ static int rubens_set_backlight_cmdq(void *dsi_drv, dcs_write_gce cb,
  * mi_disp's SET_BRIGHTNESS ioctl needs this callback; route it through the
  * v2 CRTC backlight helper so the DCS 0x51 write goes out via CMDQ.
  */
-extern int mtkfb_set_backlight_level(unsigned int level);
-
 static int rubens_setbacklight_control(struct drm_panel *panel,
 				       unsigned int level)
 {
@@ -403,7 +398,35 @@ static bool rubens_get_panel_initialized(struct drm_panel *panel)
 	return ctx->prepared;
 }
 
+/*
+ * The LK-initialized L11A needs its rails and DSI link kept up across
+ * blanking. Send the sleep sequence only after the final frame has drained.
+ */
+static void rubens_set_blank(struct mtk_dsi *dsi, dcs_write_gce write, bool blank)
+{
+	if (blank) {
+		write(dsi, NULL, (u8[]){ 0x28 }, 1);
+	} else {
+		write(dsi, NULL, (u8[]){ 0x11 }, 1);
+		msleep(120);
+	}
+
+	write(dsi, NULL, (u8[]){ 0xf0, 0x5a, 0x5a }, 3);
+	write(dsi, NULL, (u8[]){ 0x53, blank ? 0x24 : 0x28 }, 2);
+	write(dsi, NULL, (u8[]){ 0xf7, 0x0f }, 2);
+	write(dsi, NULL, (u8[]){ 0xf0, 0xa5, 0xa5 }, 3);
+
+	if (blank) {
+		msleep(50);
+		write(dsi, NULL, (u8[]){ 0x10 }, 1);
+		msleep(150);
+	} else {
+		write(dsi, NULL, (u8[]){ 0x29 }, 1);
+	}
+}
+
 static struct mtk_panel_funcs rubens_ext_funcs = {
+	.set_blank = rubens_set_blank,
 	.reset = rubens_ext_reset,
 	.get_panel_initialized = rubens_get_panel_initialized,
 	.init = rubens_panel_ext_init,
