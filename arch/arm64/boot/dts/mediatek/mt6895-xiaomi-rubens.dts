@@ -29,6 +29,9 @@
 	model = "Xiaomi Redmi K50";
 	compatible = "xiaomi,rubens", "mediatek,mt6895";
 
+	/* Xaga's fingerprint device references the FPC SPI node removed below. */
+	/delete-node/ fingerprint;
+
 	chosen {
 		/* Keep the panel console from blanking after 10 idle minutes. */
 		/*
