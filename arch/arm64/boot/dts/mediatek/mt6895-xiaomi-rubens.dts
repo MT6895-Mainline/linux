@@ -28,6 +28,11 @@
 	model = "Xiaomi Redmi K50";
 	compatible = "xiaomi,rubens", "mediatek,mt6895";
 
+	simtray {
+		compatible = "xiaomi,simtray-status";
+		status-gpios = <&pio 42 GPIO_ACTIVE_HIGH>;
+	};
+
 	chosen {
 		/* Keep the panel console from blanking after 10 idle minutes. */
 		/*
