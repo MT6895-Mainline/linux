@@ -1473,7 +1473,7 @@ int32_t btmtk_intcmd_send_connfem_cmd(void)
 {
 	struct connfem_epaelna_fem_info fem_info;
 	struct connfem_epaelna_pin_info pin_info;
-	struct connfem_epaelna_flags_bt bt_flag;
+	struct connfem_epaelna_flags_bt bt_flag = {};
 	struct btmtk_btif_dev *cif_dev = (struct btmtk_btif_dev *)g_sbdev->cif_dev;
 	struct bt_internal_cmd *p_inter_cmd = &cif_dev->internal_cmd;
 
@@ -1485,16 +1485,16 @@ int32_t btmtk_intcmd_send_connfem_cmd(void)
 
 	BTMTK_INFO("[InternalCmd] %s", __func__);
 
-	/* Get data from connfem_api */
+	/* Boards without an external BT FEM have no pin map or flags to read. */
 	connfem_epaelna_get_fem_info(&fem_info);
-	connfem_epaelna_get_pin_info(&pin_info);
-	connfem_epaelna_get_flags(CONNFEM_SUBSYS_BT, &bt_flag);
-
 	if (fem_info.part[CONNFEM_PORT_BT].vid == 0 &&
 	    fem_info.part[CONNFEM_PORT_BT].pid == 0) {
 		BTMTK_INFO("CONNFEM BTvid/pid == 0, ignore");
 		return 0;
 	}
+
+	connfem_epaelna_get_pin_info(&pin_info);
+	connfem_epaelna_get_flags(CONNFEM_SUBSYS_BT, &bt_flag);
 
         /*
          * command and event example
