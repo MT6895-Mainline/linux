@@ -587,6 +587,18 @@ source "drivers/misc/amd-sbi/Kconfig"
 source "drivers/misc/rp1/Kconfig"
 source "drivers/misc/issei/Kconfig"
 
+config XIAOMI_SIMTRAY
+	tristate "Xiaomi SIM tray status"
+	depends on OF && GPIOLIB
+	help
+	  Read the SIM tray detect GPIO on Xiaomi devices such as the
+	  Redmi K50. The platform device exposes the logical GPIO level
+	  through a read-only status attribute in sysfs. This detects
+	  the tray itself, regardless of whether it contains a SIM card.
+
+	  To compile this driver as a module, choose M here. The module
+	  will be called simtray.
+
 config XAGA_MARKER_WRITER
 	bool "xaga boot-stage marker writer (XAGR ring)"
 	depends on ARM64
