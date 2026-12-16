@@ -373,28 +373,28 @@
 	 * @0x10000080 bits 16-18) -> spi2_bclk, gated by perao0
 	 * (@0x11036000+0x3c bit 19, active-low). spi-mt65xx requires
 	 * clk_set_parent(sel, parent) and clk_get_rate(spi_clk) for divider
-	 * math; the embedded DTS stubs the mux input at 26MHz and setup.c
-	 * forces SPI_SEL to parent 0 (tck_26m, 26MHz) + enables the gate,
-	 * matching the fixed rates here.
+	 * math; the stubs below declare the rate the mux is left at (208MHz) and setup.c
+	 * selects SPI_SEL parent 1 (univpll_d6_d2, 208MHz) + enables the gate,
+	 * so the divider math matches the hardware.
 	 */
 	clk_spi2_parent: clock-spi2-parent {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
-		clock-frequency = <26000000>;
+		clock-frequency = <208000000>;
 		clock-output-names = "spi2-parent";
 	};
 
 	clk_spi2_sel: clock-spi2-sel {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
-		clock-frequency = <26000000>;
+		clock-frequency = <208000000>;
 		clock-output-names = "spi2-sel";
 	};
 
 	clk_spi2: clock-spi2 {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
-		clock-frequency = <26000000>;
+		clock-frequency = <208000000>;
 		clock-output-names = "spi2-bclk";
 	};
 
@@ -402,21 +402,21 @@
 	clk_spi3_parent: clock-spi3-parent {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
-		clock-frequency = <26000000>;
+		clock-frequency = <208000000>;
 		clock-output-names = "spi3-parent";
 	};
 
 	clk_spi3_sel: clock-spi3-sel {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
-		clock-frequency = <26000000>;
+		clock-frequency = <208000000>;
 		clock-output-names = "spi3-sel";
 	};
 
 	clk_spi3: clock-spi3 {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
-		clock-frequency = <26000000>;
+		clock-frequency = <208000000>;
 		clock-output-names = "spi3-bclk";
 	};
 
@@ -1821,6 +1821,25 @@
 				status = "okay";
 
 				spi-max-frequency = <9600000>;
+
+				/*
+				 * The controller counts CS setup/hold/idle in SPI
+				 * *module* clock cycles, and this bus runs from
+				 * UNIVPLL_D6_D2 (208 MHz) so that the fingerprint on the
+				 * shared mux stays fast.  LK leaves those fields zero,
+				 * i.e. about 5 ns at 208 MHz: the IC's CS timing is not
+				 * met, consecutive frames run together and the page-set
+				 * write is lost, so probe fails to identify the chip
+				 * (the same zero is ~38 ns on a 26 MHz module clock,
+				 * which is why the bus "worked" at that rate).  The SPI
+				 * core converts these ns values using the real module
+				 * clock rate.  20 ns is verified sufficient on this
+				 * board; 100 ns leaves margin and still fits the 8-bit
+				 * CS-idle field (100 ns ~= 21 cycles).
+				 */
+				spi-cs-setup-delay-ns = <100>;
+				spi-cs-hold-delay-ns = <100>;
+				spi-cs-inactive-delay-ns = <100>;
 
 				/*
 				 * NT36672C pin states, ported verbatim from downstream

@@ -1476,7 +1476,8 @@ bias-disable;
  *
  * xaga/xagapro ship with either an FPC or a Goodix side-mounted sensor
  * behind the same SPI3_A pads. The pads are muxed to the hardware MTK
- * SPI3 controller, which is bound by the fpc1540 SPI driver (FPC part).
+ * SPI3 controller. Nothing binds the SPI node itself; the fingerprint
+ * platform driver uses it only for the one-time HWID read (FPC part).
  * Pins and rails match the downstream crdroid xaga device tree:
  *   reset = GPIO216, IRQ = GPIO136
  *   SPI3_A: CLK=GPIO217, CS=GPIO218, MI=GPIO219, MO=GPIO220
@@ -1510,23 +1511,49 @@ bias-disable;
 
 /*
  * Hardware MTK SPI3 controller (spi3@11013000, enumerated as spi0). The four
- * SPI3_A pads are muxed to the controller via fp_pins_default.  The FPC1540
- * sensor driver owns power, reset, IRQ and the SPI protocol; finger-detect
- * IRQ is GPIO136 and the 1.8 V rail is mt6368_vibr.
+ * SPI3_A pads are muxed to the controller via fp_pins_default.
  */
 &spi3 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&fp_pins_default>;
 	status = "okay";
 
-	fpc@0 {
+	/*
+	 * SPI transport for the fingerprint sensor.  The sensor protocol lives
+	 * in the FPC trustlet, so nothing binds this node: the kernel only uses
+	 * it to read the HWID once at probe.
+	 *
+	 * 8 MHz matches the stock device tree.  It matters more than it looks:
+	 * the secure SPI trustlet inherits this rate, and at 1 MHz (what the
+	 * retired in-kernel fpc1540 driver needed) a single image capture takes
+	 * ~490 ms instead of the stock ~52 ms.
+	 */
+	fp_spi: fpc@0 {
 		compatible = "fpc,fpc1540";
 		reg = <0>;
-		spi-max-frequency = <1000000>;
+		spi-max-frequency = <8000000>;
+
+		status = "okay";
+	};
+};
+
+/*
+ * FPC1540 fingerprint sensor glue.  The sensor is driven by the FPC trustlet
+ * (TEE) through /dev/teei_fp; this node only carries the electrical resources
+ * and the sysfs contract the vendor HAL looks for under
+ * /sys/bus/platform/devices/fingerprint.  finger-detect IRQ is GPIO136, the
+ * 1.8 V rail is mt6368_vibr and the SPI transport is the fp_spi node above.
+ */
+/ {
+	fingerprint: fingerprint {
+		compatible = "mediatek,fpc1022";
+		fpc,spi-device = <&fp_spi>;
 
 		vdd-supply = <&mt6368_vibr>;
 		reset-gpios = <&pio 216 GPIO_ACTIVE_HIGH>;
 		irq-gpios = <&pio 136 GPIO_ACTIVE_HIGH>;
+
+		fpc,enable-wakeup;
 
 		status = "okay";
 	};
@@ -1551,4 +1578,16 @@ bias-disable;
  */
 &watchdog {
 	mediatek,disable-extrst;
+};
+
+/*
+ * Microtrust TEEI: the secure monitor exposes the TEE fastcall interface on
+ * this software IRQ.  The driver is a straight port of the vendor one.
+ */
+/ {
+	utos: utos {
+		compatible = "microtrust,utos";
+		interrupts = <GIC_SPI 189 IRQ_TYPE_EDGE_RISING 0>;
+		microtrust,real-drv = <1>;
+	};
 };
