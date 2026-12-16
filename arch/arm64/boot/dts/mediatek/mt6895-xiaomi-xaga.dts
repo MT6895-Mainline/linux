@@ -355,6 +355,11 @@
 			no-map;
 			compatible = "mediatek,aee_debug_kinfo";
 		};
+		/* 为 Linux 与 VCP 固件预留共享内存，由 VCP 驱动按需映射。 */
+		vcp_shm: vcp-shm@81000000 {
+			reg = <0x0 0x81000000 0x0 0x400000>;
+			no-map;
+		};
 		mblock-9-ramoops {
 			/*
 			 * 896 KiB hole between LK's aee_debug_kinfo
@@ -1555,6 +1560,13 @@ bias-disable;
  */
 &mt6363keys {
 	mediatek,long-press-mode = <2>;
+};
+
+&vcp {
+	memory-region = <&vcp_shm>;
+	/* 单独预留共享内存的固定 IOVA，避免 DMA 分配器复用。 */
+	mediatek,resv-iova = <0x1 0x5fb00000>;
+	mediatek,resv-iova-size = <0x400000>;
 };
 
 /*
