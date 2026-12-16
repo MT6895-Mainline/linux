@@ -54,5 +54,5 @@
 /delete-node/ &camera_pins_cam3_rst_0;
 /delete-node/ &camera_pins_cam3_rst_1;
 /delete-node/ &camera_pins_default;
-/delete-node/ &ktd2687_pins_hwen_high;
+/* The inherited KTD2687 flash uses GPIO119 in the high state. */
 /delete-node/ &ktd2687_pins_hwen_low;

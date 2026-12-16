@@ -621,7 +621,6 @@
 /* These devices are populated on Xaga variants. Keep their drivers and
  * pin configurations inactive on the Rubens board.
  */
-/delete-node/ &ktd2687;
 &xaga_cp_manager { status = "disabled"; };
 &sc8551_master { status = "disabled"; };
 &sc8551_slave { status = "disabled"; };
