@@ -28,6 +28,14 @@
 	model = "Xiaomi Redmi K50";
 	compatible = "xiaomi,rubens", "mediatek,mt6895";
 
+	/* VIO28 supplies the IR LED and is always on. */
+	irled {
+		compatible = "pwm-ir-tx";
+		pwms = <&pwm 1 26316>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ir_tx_pins>;
+	};
+
 	simtray {
 		compatible = "xiaomi,simtray-status";
 		status-gpios = <&pio 42 GPIO_ACTIVE_HIGH>;
@@ -448,12 +456,23 @@
 	pinctrl-0 = <&rubens_fp_pins>;
 };
 
-/* Command-mode TE input used by the v2 DSI driver. */
+&pwm {
+	status = "okay";
+};
+
 &pio {
 	/* The base SoC file carries the xaga NT36672C groups under these names. */
 	/delete-node/ ts-int-active;
 	/delete-node/ ts-int-suspend;
 	/delete-node/ ts-spi-mode;
+
+	ir_tx_pins: ir-tx-pins {
+		pins-ir-tx {
+			pinmux = <PINMUX_GPIO120__FUNC_PWM_1>;
+			bias-disable;
+			slew-rate = <1>;
+		};
+	};
 
 	rubens_fp_pins: fp-pins {
 		pins-reset {
@@ -469,6 +488,7 @@
 		};
 	};
 
+	/* Command-mode TE input used by the v2 DSI driver. */
 	rubens_lcm_dsi_te: lcm-dsi-te {
 		pins_cmd_dat {
 			pinmux = <PINMUX_GPIO40__FUNC_DSI_TE>;
