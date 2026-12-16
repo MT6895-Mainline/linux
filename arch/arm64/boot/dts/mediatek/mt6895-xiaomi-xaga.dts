@@ -632,7 +632,7 @@
 	maximum-speed = "high-speed";
 	usb-role-switch;
 	mediatek,force-vbus;
-	role-switch-default-mode = "peripheral";
+	role-switch-default-mode = "host";
 	wakeup-source;
 	mediatek,syscon-wakeup = <&pericfg_ao 0x200 103>;
 	vusb33-supply = <&mt6368_vusb>;
@@ -647,7 +647,7 @@
 
 &usb_host {
 	status = "okay";
-	role-switch-default-mode = "peripheral";
+	role-switch-default-mode = "host";
 	vusb33-supply = <&mt6368_vusb>;
 };
 
