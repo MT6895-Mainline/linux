@@ -254,7 +254,8 @@ struct cmdq_client *cmdq_mbox_create(struct device *dev, int index)
 
 	mbox_dev = client->chan->mbox->dev;
 	iommu = of_parse_phandle(mbox_dev->of_node, "iommus", 0);
-	client->use_iommu = iommu ? true : false;
+	client->use_iommu = !!iommu;
+	of_node_put(iommu);
 
 	priv = kzalloc(sizeof(*priv), GFP_KERNEL);
 	if (!priv) {
@@ -264,7 +265,11 @@ struct cmdq_client *cmdq_mbox_create(struct device *dev, int index)
 
 	priv->pool_limit = CMDQ_MBOX_BUF_LIMIT;
 	priv->flushq = create_singlethread_workqueue("cmdq_flushq");
-	client->cl_priv = (void *)priv;
+	client->cl_priv = priv;
+	if (!priv->flushq) {
+		cmdq_mbox_destroy(client);
+		return ERR_PTR(-ENOMEM);
+	}
 
 	mutex_init(&client->chan_mutex);
 
@@ -845,8 +850,17 @@ EXPORT_SYMBOL(cmdq_pkt_add_cmd_buffer);
 
 void cmdq_mbox_destroy(struct cmdq_client *client)
 {
+	struct client_priv *priv = client->cl_priv;
+
+	/* Module clients can be removed and reprobed between streams. */
+	if (priv) {
+		if (priv->flushq)
+			destroy_workqueue(priv->flushq);
+		if (priv->buf_pool)
+			cmdq_mbox_pool_clear(client);
+	}
 	mbox_free_channel(client->chan);
-	kfree(client->cl_priv);
+	kfree(priv);
 	kfree(client);
 }
 EXPORT_SYMBOL(cmdq_mbox_destroy);

@@ -22,8 +22,9 @@ config VIDEO_MEDIATEK_VCP_DEC
 	  Stateful decoder firmware commands, separate frame resource service,
 	  and display/reference/bitstream buffer ownership for MT6895 VCP.
 	  Exposes stateful V4L2 decoding with NV12, NV12M and P010 capture.
-	  Firmware MM21/MT2T reference frames are converted in software;
-	  linear capture buffers can be shared with GPU/display via DMA-BUF.
+	  MM21 can be captured directly or converted to NV12/NV12M by
+	  the MediaTek MML driver when the board enables MDPSYS1.
+	  Software handles the fallback and MT2T to P010 conversion.
 
 config VIDEO_MEDIATEK_VCODEC_SCP
 	bool
@@ -44,7 +45,7 @@ config VIDEO_MEDIATEK_VCODEC
 	depends on MTK_IOMMU || COMPILE_TEST
 	depends on VIDEO_DEV
 	depends on ARCH_MEDIATEK || COMPILE_TEST
-	depends on VIDEO_MEDIATEK_VPU || MTK_SCP
+	depends on VIDEO_MEDIATEK_VPU || MTK_SCP || VIDEO_MEDIATEK_VCP
 	# The two following lines ensure we have the same state ("m" or "y") as
 	# our dependencies, to avoid missing symbols during link.
 	depends on VIDEO_MEDIATEK_VPU || !VIDEO_MEDIATEK_VPU

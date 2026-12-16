@@ -12,6 +12,9 @@
 #include <linux/io.h>
 #include <linux/iommu.h>
 #include <linux/iopoll.h>
+#include <linux/mm.h>
+#include <linux/vmalloc.h>
+#include <linux/of_address.h>
 #include <linux/module.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
@@ -42,6 +45,8 @@
 #define VCP_IOMMU_ID            0x70422 /* table0, domain7, larb33, port2 */
 #define VCP_SHM_BASE            0x150000000ULL
 #define VCP_SHM_END             0x160000000ULL
+/* 共享内存的固定 IOVA，须与设备树中的 mediatek,resv-iova 一致。 */
+#define VCP_SHM_FIXED_IOVA      0x15fb00000ULL
 #define VCP_CODE_BASE           0x106000000ULL
 #define VCP_CODE_END            0x108000000ULL
 #define VCP_ENC_MEM_ALLOC       0x3003
@@ -94,6 +99,19 @@ struct vcp_region_info {
 };
 static_assert(sizeof(struct vcp_region_info) == VCP_REGION_SIZE);
 
+#define VCP_PART_MAGIC		0x58881688
+#define VCP_PART_EXT_MAGIC	0x58891689
+#define VCP_PART_ALIGNMENT	16
+
+struct vcp_partition_header {
+	__le32 magic, size;
+	char name[32];
+	__le32 address, mode, ext_magic, header_size;
+	__le32 version, type, list_end, alignment, size_hi, address_hi;
+	u8 padding[432];
+} __packed;
+static_assert(sizeof(struct vcp_partition_header) == 512);
+
 struct vcp_mbox {
 	struct mtk_vcp *vcp;
 	void __iomem *base;
@@ -109,6 +127,11 @@ struct mtk_vcp {
 	struct vcp_mbox mbox[VCP_MBOX_COUNT];
 	struct device_link *smi_links[2];
 	struct mtk_vcp_mem mem[MTK_VCP_MEM_COUNT];
+	void *shm_cpu;
+	dma_addr_t shm_base_dma;
+	phys_addr_t shm_phys;
+	size_t shm_alloc_size;
+	bool shm_from_reserved;
 	struct completion ready;
 	struct mutex send_lock;
 	struct mutex handler_lock;
@@ -117,6 +140,9 @@ struct mtk_vcp {
 	mtk_vcp_ipi_handler_t handler[MTK_VCP_CODEC_COUNT];
 	void *handler_priv[MTK_VCP_CODEC_COUNT];
 	dma_addr_t shm_lower, shm_upper;
+	size_t shm_work_off;
+	spinlock_t work_lock;
+	unsigned long work_bm[BITS_TO_LONGS(1024)];
 	int wdt_irq;
 	int boot_error;
 	bool powered, tx_enabled, reset_confirmed, security_enabled;
@@ -349,46 +375,115 @@ static void vcp_free_memory(struct mtk_vcp *vcp)
 {
 	int i;
 
-	for (i = MTK_VCP_MEM_COUNT - 1; i >= 0; i--) {
-		struct mtk_vcp_mem *mem = &vcp->mem[i];
+	for (i = MTK_VCP_MEM_COUNT - 1; i >= 0; i--)
+		vcp->mem[i].cpu = NULL;
+	if (!vcp->shm_cpu)
+		return;
+	if (vcp->shm_from_reserved) {
+		struct iommu_domain *domain =
+			iommu_get_domain_for_dev(vcp->dev);
 
-		if (mem->cpu)
-			dma_free_coherent(vcp->dev, mem->size, mem->cpu, mem->dma);
-		mem->cpu = NULL;
+		if (domain)
+			iommu_unmap(domain, vcp->shm_base_dma,
+				    vcp->shm_alloc_size);
+		memunmap(vcp->shm_cpu);
+	} else {
+		dma_free_coherent(vcp->dev, vcp->shm_alloc_size, vcp->shm_cpu,
+				  vcp->shm_base_dma);
 	}
+	vcp->shm_cpu = NULL;
+	vcp->shm_phys = 0;
+	vcp->shm_work_off = 0;
+	bitmap_zero(vcp->work_bm, 1024);
+}
+
+/* 将 memory-region 指定的保留内存分别映射给 CPU 和 VCP。 */
+static int vcp_alloc_reserved_memory(struct mtk_vcp *vcp, size_t size)
+{
+	struct device_node *node;
+	struct iommu_domain *domain;
+	struct resource res;
+	void *cpu;
+	int ret;
+
+	node = of_parse_phandle(vcp->dev->of_node, "memory-region", 0);
+	if (!node)
+		return -ENOENT;
+	ret = of_address_to_resource(node, 0, &res);
+	of_node_put(node);
+	if (ret || resource_size(&res) < size ||
+	    !IS_ALIGNED(res.start, 0x10000))
+		return -EINVAL;
+	if (VCP_SHM_FIXED_IOVA < VCP_SHM_BASE ||
+	    size > VCP_SHM_END - VCP_SHM_FIXED_IOVA)
+		return -ERANGE;
+	domain = iommu_get_domain_for_dev(vcp->dev);
+	if (!domain)
+		return -ENODEV;
+	cpu = memremap(res.start, size, MEMREMAP_WC);
+	if (!cpu)
+		return -ENOMEM;
+	ret = iommu_map(domain, VCP_SHM_FIXED_IOVA, res.start, size,
+			IOMMU_READ | IOMMU_WRITE, GFP_KERNEL);
+	if (ret) {
+		memunmap(cpu);
+		return ret;
+	}
+	vcp->shm_cpu = cpu;
+	vcp->shm_base_dma = VCP_SHM_FIXED_IOVA;
+	vcp->shm_phys = res.start;
+	vcp->shm_alloc_size = size;
+	vcp->shm_from_reserved = true;
+	VCPDBG("SHM reserved %pa+%#zx mapped at IOVA %#llx\n",
+	       &res.start, size, VCP_SHM_FIXED_IOVA);
+	return 0;
 }
 
 static int vcp_alloc_memory(struct mtk_vcp *vcp)
 {
 	static const size_t sizes[MTK_VCP_MEM_COUNT] = {
-		0x78000, 0x8000, 0x180000, 0x400, 0x400, 0x400, 0x400, 0x100000,
+		0x78000, 0x8000, 0x40000, 0x400, 0x400, 0x400, 0x400, 0x100000,
 	};
-	int i;
+	size_t total = 0, off = 0;
+	int i, ret;
 
-	vcp->shm_lower = VCP_SHM_END;
-	vcp->shm_upper = VCP_SHM_BASE;
+	for (i = 0; i < MTK_VCP_MEM_COUNT; i++)
+		total += sizes[i];
+	vcp->shm_work_off = PAGE_ALIGN(total);
+	bitmap_zero(vcp->work_bm, 1024);
+	ret = vcp_alloc_reserved_memory(vcp, 0x3ff000);
+	if (ret)
+		ret = vcp_alloc_reserved_memory(vcp, PAGE_ALIGN(total));
+	if (ret) {
+		vcp->shm_alloc_size = PAGE_ALIGN(total);
+		vcp->shm_cpu = dma_alloc_coherent(vcp->dev,
+						  vcp->shm_alloc_size,
+						  &vcp->shm_base_dma,
+						  GFP_KERNEL);
+		if (!vcp->shm_cpu)
+			return -ENOMEM;
+		if (vcp->shm_base_dma < VCP_SHM_BASE ||
+		    vcp->shm_base_dma >= VCP_SHM_END ||
+		    vcp->shm_alloc_size > VCP_SHM_END - vcp->shm_base_dma ||
+		    (vcp->shm_base_dma & 0xf)) {
+			dev_err(vcp->dev, "shared pool outside VCP DMA domain\n");
+			vcp_free_memory(vcp);
+			return -ERANGE;
+		}
+		vcp->shm_from_reserved = false;
+	}
+	memset(vcp->shm_cpu, 0, vcp->shm_alloc_size);
 	for (i = 0; i < MTK_VCP_MEM_COUNT; i++) {
 		struct mtk_vcp_mem *mem = &vcp->mem[i];
 
 		mem->size = sizes[i];
-		mem->cpu = dma_alloc_coherent(vcp->dev, mem->size, &mem->dma,
-					     GFP_KERNEL);
-		if (!mem->cpu)
-			goto fail;
-		if (mem->dma < VCP_SHM_BASE || mem->dma >= VCP_SHM_END ||
-		    mem->size > VCP_SHM_END - mem->dma || (mem->dma & 0xf)) {
-			dev_err(vcp->dev, "shared buffer %d outside VCP DMA domain\n", i);
-			vcp_free_memory(vcp);
-			return -ERANGE;
-		}
-		memset(mem->cpu, 0, mem->size);
-		vcp->shm_lower = min(vcp->shm_lower, mem->dma);
-		vcp->shm_upper = max(vcp->shm_upper, mem->dma + mem->size);
+		mem->dma = vcp->shm_base_dma + off;
+		mem->cpu = (u8 *)vcp->shm_cpu + off;
+		off += sizes[i];
 	}
+	vcp->shm_lower = vcp->shm_base_dma;
+	vcp->shm_upper = vcp->shm_base_dma + total;
 	return 0;
-fail:
-	vcp_free_memory(vcp);
-	return -ENOMEM;
 }
 
 static int vcp_prepare(struct rproc *rproc)
@@ -444,12 +539,49 @@ static bool vcp_code_range(__le32 packed, __le32 size)
 	       len <= VCP_CODE_END - start;
 }
 
+/* The stock fastboot image contains two signed tinysys partitions. Only
+ * identify the container here. Secure boot provisions the executable and
+ * vcp_load() verifies the live loader before releasing reset.
+ */
+static int vcp_check_stock_image(const struct firmware *fw)
+{
+	static const char * const names[] = {
+		"tinysys-vcp-RV55_A", "cert1", "cert2",
+		"tinysys-vcp-RV55_A_dram", "cert1", "cert2",
+	};
+	size_t offset = 0;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(names); i++) {
+		const struct vcp_partition_header *hdr;
+		size_t payload;
+
+		if (fw->size - offset < sizeof(*hdr))
+			return -EINVAL;
+		hdr = (const void *)(fw->data + offset);
+		if (le32_to_cpu(hdr->magic) != VCP_PART_MAGIC ||
+		    le32_to_cpu(hdr->ext_magic) != VCP_PART_EXT_MAGIC ||
+		    le32_to_cpu(hdr->header_size) != sizeof(*hdr) ||
+		    le32_to_cpu(hdr->alignment) != VCP_PART_ALIGNMENT ||
+		    hdr->size_hi || strncmp(hdr->name, names[i], sizeof(hdr->name)))
+			return -EINVAL;
+		payload = ALIGN((size_t)le32_to_cpu(hdr->size), VCP_PART_ALIGNMENT);
+		offset += sizeof(*hdr);
+		if (!payload || payload > fw->size - offset)
+			return -EINVAL;
+		offset += payload;
+	}
+	return offset == fw->size ? 0 : -EINVAL;
+}
+
 static int vcp_sanity_check(struct rproc *rproc, const struct firmware *fw)
 {
 	const u8 *p = fw->data;
 
 	if (fw->size < sizeof(Elf32_Ehdr))
 		return -EINVAL;
+	if (get_unaligned_le32(p) == VCP_PART_MAGIC)
+		return vcp_check_stock_image(fw);
 	if (p[EI_MAG0] != ELFMAG0 || p[EI_MAG1] != ELFMAG1 ||
 	    p[EI_MAG2] != ELFMAG2 || p[EI_MAG3] != ELFMAG3 ||
 	    p[EI_CLASS] != ELFCLASS32 || p[EI_DATA] != ELFDATA2LSB)
@@ -487,7 +619,7 @@ static int vcp_load(struct rproc *rproc, const struct firmware *fw)
 	    !vcp_code_range(info.dram_start, info.dram_size) ||
 	    !vcp_code_range(info.dram_backup_start, info.dram_size))
 		goto out;
-	/* The bootloader owns the RISC-V image; never copy or compare the ELF
+	/* The bootloader owns the RISC-V image; never copy or compare the
 	 * file against SRAM. Only the live SRAM metadata is trusted here.
 	 */
 	dev_info(vcp->dev, "verified VCP SRAM metadata for bootloader-owned RISC-V image\n");
@@ -547,6 +679,33 @@ static int vcp_start(struct rproc *rproc)
 	vcp->reset_confirmed = true;
 	writel(vcp_pack_iova(vcp->shm_lower), vcp->core + VCP_CORE_SHM_ADDR);
 	writel(vcp->shm_upper - vcp->shm_lower, vcp->core + VCP_CORE_SHM_SIZE);
+	/*
+	 * 在解除 VCP 复位前，驱动将共享内存的物理地址和通信区长度传给 ATF。
+	 * NoGZ 环境下，共享内存的访问权限由配套固件在运行时配置。
+	 */
+	{
+		struct arm_smccc_res shm_res;
+		struct page *page;
+		phys_addr_t lo, end;
+
+		if (vcp->shm_phys) {
+			lo = vcp->shm_phys;
+		} else {
+			/* CPU 侧是线性映射或 vmalloc，virt_to_phys 对 dma
+			 * 缓冲不可靠，走页表。
+			 */
+			page = is_vmalloc_addr(vcp->shm_cpu) ?
+			       vmalloc_to_page(vcp->shm_cpu) :
+			       virt_to_page(vcp->shm_cpu);
+			lo = page_to_phys(page) +
+			     offset_in_page((unsigned long)vcp->shm_cpu);
+		}
+		/* 通信区长度不包括保留区尾部的工作缓冲区。 */
+		end = lo + (vcp->shm_upper - vcp->shm_lower);
+		arm_smccc_smc(VCP_CONTROL, 1, lo, end - lo, 0, 0, 0, 0, &shm_res);
+		VCPDBG("SHM phys %pa..%pa registered via VCP op1: ret=%ld\n",
+		       &lo, &end, (long)shm_res.a0);
+	}
 	mutex_lock(&vcp->send_lock);
 	vcp->tx_enabled = true;
 	mutex_unlock(&vcp->send_lock);
@@ -568,8 +727,6 @@ static int vcp_start(struct rproc *rproc)
 	VCPDBG("start: ready wait returned %lu, boot_error=%d, ret=%d\n", ready,
 	       READ_ONCE(vcp->boot_error), ret);
 	if (!ret) {
-		dev_info(vcp->dev, "VCP READY_1 received; shared IOVA %pad..%pad\n",
-			 &vcp->shm_lower, &vcp->shm_upper);
 		VCPDBG("start: firmware running\n");
 		return 0;
 	}
@@ -720,8 +877,30 @@ int mtk_vcp_alloc_workmem(struct mtk_vcp *vcp, size_t size, struct mtk_vcp_mem *
 		return -EINVAL;
 	if (!READ_ONCE(vcp->tx_enabled))
 		return -EHOSTDOWN;
+	if (vcp->shm_from_reserved && vcp->shm_alloc_size > vcp->shm_work_off) {
+		unsigned int pages = DIV_ROUND_UP(size, PAGE_SIZE);
+		unsigned int total_pages = (vcp->shm_alloc_size - vcp->shm_work_off) >> PAGE_SHIFT;
+		unsigned long flags, idx;
+
+		if (pages <= total_pages && total_pages <= 1024) {
+			spin_lock_irqsave(&vcp->work_lock, flags);
+			idx = bitmap_find_next_zero_area(vcp->work_bm, total_pages, 0, pages, 0);
+			if (idx < total_pages) {
+				size_t off = vcp->shm_work_off + (idx << PAGE_SHIFT);
+
+				bitmap_set(vcp->work_bm, idx, pages);
+				spin_unlock_irqrestore(&vcp->work_lock, flags);
+				mem->size = size;
+				mem->cpu = vcp->shm_cpu + off;
+				mem->dma = vcp->shm_base_dma + off;
+				return 0;
+			}
+			spin_unlock_irqrestore(&vcp->work_lock, flags);
+		}
+	}
 	mem->size = size;
-	mem->cpu = dma_alloc_coherent(vcp->dev, size, &mem->dma, GFP_KERNEL);
+	mem->cpu = dma_alloc_coherent(vcp->dev, size, &mem->dma,
+				      GFP_KERNEL | GFP_DMA32);
 	if (!mem->cpu)
 		return -ENOMEM;
 	if (mem->dma < VCP_SHM_BASE || mem->dma >= VCP_SHM_END ||
@@ -736,6 +915,19 @@ EXPORT_SYMBOL_GPL(mtk_vcp_alloc_workmem);
 
 void mtk_vcp_free_workmem(struct mtk_vcp *vcp, struct mtk_vcp_mem *mem)
 {
+	if (mem->cpu && vcp->shm_from_reserved &&
+	    mem->dma >= vcp->shm_base_dma + vcp->shm_work_off &&
+	    mem->dma < vcp->shm_base_dma + vcp->shm_alloc_size) {
+		unsigned int idx = (mem->dma - (vcp->shm_base_dma + vcp->shm_work_off)) >> PAGE_SHIFT;
+		unsigned int pages = DIV_ROUND_UP(mem->size, PAGE_SIZE);
+		unsigned long flags;
+
+		spin_lock_irqsave(&vcp->work_lock, flags);
+		bitmap_clear(vcp->work_bm, idx, pages);
+		spin_unlock_irqrestore(&vcp->work_lock, flags);
+		mem->cpu = NULL;
+		return;
+	}
 	if (mem->cpu)
 		dma_free_coherent(vcp->dev, mem->size, mem->cpu, mem->dma);
 	mem->cpu = NULL;
@@ -874,6 +1066,7 @@ static int vcp_probe(struct platform_device *pdev)
 	vcp->rproc = rproc;
 	vcp->dev = dev;
 	mutex_init(&vcp->send_lock);
+	spin_lock_init(&vcp->work_lock);
 	mutex_init(&vcp->handler_lock);
 	init_completion(&vcp->ready);
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "sram");

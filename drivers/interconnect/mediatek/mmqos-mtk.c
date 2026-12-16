@@ -225,7 +225,7 @@ static void set_comm_icc_bw(struct common_node *comm_node)
 		smi_clk = 0;
 
 
-	if (comm_node->comm_dev && smi_clk != comm_node->smi_clk) {
+	if (comm_node->comm_reg && smi_clk != comm_node->smi_clk) {
 		volt = get_volt_by_freq(comm_node->comm_dev, smi_clk);
 		if (volt > 0 && volt != comm_node->volt) {
 			if (log_level & 1 << log_comm_freq) {
@@ -241,11 +241,7 @@ static void set_comm_icc_bw(struct common_node *comm_node)
 					"comm(%d) max_bw=%u smi_clk=%lu volt=%u\n",
 					comm_id, max_bw, smi_clk, volt);
 			}
-			if (IS_ERR_OR_NULL(comm_node->comm_reg))
-				dev_notice(comm_node->comm_dev,
-					"regulator is not ready\n");
-			else if (regulator_set_voltage(comm_node->comm_reg,
-					volt, INT_MAX))
+			if (regulator_set_voltage(comm_node->comm_reg, volt, INT_MAX))
 				dev_notice(comm_node->comm_dev,
 					"regulator_set_voltage failed volt=%u\n", volt);
 			else
@@ -476,6 +472,51 @@ static struct icc_node *mtk_mmqos_xlate(
 	return ERR_PTR(-EINVAL);
 }
 
+static void mmqos_common_release(void *data)
+{
+	struct common_node *comm = data;
+
+	if (comm->comm_reg) {
+		dev_pm_opp_of_remove_table(comm->comm_dev);
+		regulator_put(comm->comm_reg);
+	}
+	put_device(comm->comm_dev);
+}
+
+static int mmqos_common_init(struct device *dev, struct common_node *comm, u32 id)
+{
+	struct device_node *np __free(device_node) =
+		of_parse_phandle(dev->of_node, "mediatek,commons", id);
+	struct platform_device *pdev;
+	struct regulator *reg;
+	int ret;
+
+	if (!of_device_is_available(np))
+		return -ENODEV;
+	pdev = of_find_device_by_node(np);
+	if (!pdev)
+		return -EPROBE_DEFER;
+	comm->comm_dev = &pdev->dev;
+	/* MMQoS may probe before the SMI common driver. Keep all devres on
+	 * the MMQoS device so the SMI device can still bind independently.
+	 */
+	ret = devm_add_action_or_reset(dev, mmqos_common_release, comm);
+	if (ret || !of_property_present(np, "operating-points-v2") ||
+	    !of_property_present(np, "dvfsrc-vcore-supply"))
+		return ret;
+
+	reg = regulator_get_optional(comm->comm_dev, "dvfsrc-vcore");
+	if (IS_ERR(reg))
+		return dev_err_probe(dev, PTR_ERR(reg), "cannot get %pOF VCORE\n", np);
+	ret = dev_pm_opp_of_add_table(comm->comm_dev);
+	if (ret) {
+		regulator_put(reg);
+		return dev_err_probe(dev, ret, "cannot add %pOF OPP table\n", np);
+	}
+	comm->comm_reg = reg;
+	return 0;
+}
+
 int mtk_mmqos_probe(struct platform_device *pdev)
 {
 	struct mtk_mmqos *mmqos;
@@ -494,7 +535,7 @@ int mtk_mmqos_probe(struct platform_device *pdev)
 	struct device *larb_dev;
 	struct mmqos_hrt *hrt;
 	struct device_node *np;
-	struct platform_device *comm_pdev, *larb_pdev;
+	struct platform_device *larb_pdev;
 
 	mmqos = devm_kzalloc(&pdev->dev, sizeof(*mmqos), GFP_KERNEL);
 	if (!mmqos)
@@ -614,44 +655,9 @@ int mtk_mmqos_probe(struct platform_device *pdev)
 					PTR_ERR(comm_node->icc_hrt_path) : -EINVAL;
 				goto err;
 			}
-			np = of_parse_phandle(pdev->dev.of_node,
-					      "mediatek,commons",
-					      MASK_8(node->id));
-			if (!of_device_is_available(np)) {
-				pr_notice("get common(%d) dev fail\n",
-					  MASK_8(node->id));
-				break;
-			}
-			comm_pdev = of_find_device_by_node(np);
-			if (comm_pdev)
-				comm_node->comm_dev = &comm_pdev->dev;
-			else
-				pr_notice("comm(%d) pdev is null\n",
-					  MASK_8(node->id));
-			/*
-			 * XAGA: never devm_regulator_get() on
-			 * comm_node->comm_dev.
-			 *
-			 * That device is the mediatek,smi-common platform
-			 * device (1e801000.smi_common / 1e80f000.smi_mdp_comm).
-			 * A devres allocation on it makes the driver core
-			 * refuse to ever probe it:
-			 *
-			 *   platform 1e801000.smi_common: Resources present
-			 *   before probing           (drivers/base/dd.c)
-			 *
-			 * With no drvdata on the SMI common every smi_larb
-			 * linking to it defers forever - 1a006000 ->
-			 * 1a008000.smi_larb16 -> power domain CAM_SUBA never
-			 * attaches -> the cam_raw_a register window is dead
-			 * (reads 0, writes dropped), so reset() times out and
-			 * no SOF is ever produced.
-			 *
-			 * There is no dvfsrc-vcore provider on mainline anyway;
-			 * the only consumer checks IS_ERR_OR_NULL() first.
-			 */
-			comm_node->comm_reg = NULL;
-			dev_pm_opp_of_add_table(comm_node->comm_dev);
+			ret = mmqos_common_init(&pdev->dev, comm_node, MASK_8(node->id));
+			if (ret)
+				goto err;
 			comm_node->base = base_node;
 			node->data = (void *)comm_node;
 			break;

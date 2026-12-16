@@ -17,6 +17,7 @@
 #include "mtk_vcp_venc_dma.h"
 
 #define VCP_VENC_RPC_TIMEOUT_MS 5000
+#define VCP_VENC_PUT_TIMEOUT_MS 20
 #define VCP_VENC_SW_BASE 0x150000000ULL
 #define VCP_VENC_SW_END 0x160000000ULL
 #define VCP_VENC_MAX_ALLOCATIONS 128
@@ -42,7 +43,7 @@ struct mtk_vcp_venc_inst {
 	u64 cookie;
 	u32 firmware_instance, expected, codec_id;
 	struct vcp_venc_vsi *vsi;
-	struct completion reply;
+	struct completion reply, put_buffer;
 	u8 response[MTK_VCP_IPI_MAX_PAYLOAD] __aligned(8);
 	size_t response_len;
 	int error;
@@ -125,8 +126,10 @@ static void *venc_shared_pointer(struct mtk_vcp_venc_inst *inst, u32 address,
 static int venc_collect_buffers(struct mtk_vcp_venc_inst *inst)
 {
 	struct vcp_venc_ring *ring;
+	u64 frames = 0, outputs = 0;
 	u32 read, write, count, i, j;
 
+	lockdep_assert_held(&inst->enc->rx_lock);
 	if (!inst->vsi)
 		return -EPROTO;
 	ring = &inst->vsi->free;
@@ -139,8 +142,22 @@ static int venc_collect_buffers(struct mtk_vcp_venc_inst *inst)
 		inst->cookie, read, write, count, inst->done_count);
 	if (read >= VCP_VENC_BUFFERS || write >= VCP_VENC_BUFFERS ||
 	    count > VCP_VENC_BUFFERS || count > VCP_VENC_BUFFERS - inst->done_count ||
-	    (read + count) % VCP_VENC_BUFFERS != write)
+	    (read + count) % VCP_VENC_BUFFERS != write) {
+		dev_err_ratelimited(inst->enc->dev,
+				    "invalid VENC ring: read=%u write=%u count=%u done=%u\n",
+				    read, write, count, inst->done_count);
 		return -EPROTO;
+	}
+	/* An empty poll must never clear a count the VCP just published. */
+	if (!count)
+		return 0;
+
+	/* The producer publishes the entries before the ring indices. Stage
+	 * results in unused slots and commit ownership only after validating
+	 * the whole batch, including duplicate returns within this batch.
+	 */
+	BUILD_BUG_ON(VCP_VENC_BUFFERS > 64);
+	dma_rmb();
 	for (i = 0; i < count; i++) {
 		struct vcp_venc_result out = {
 			.bitstream_cookie = le64_to_cpu(ring->bitstream[read]),
@@ -155,25 +172,35 @@ static int venc_collect_buffers(struct mtk_vcp_venc_inst *inst)
 			read, out.frame_cookie, out.bitstream_cookie, out.bytes,
 			out.keyframe);
 
-		if (!out.bitstream_cookie && !out.frame_cookie)
-			return -EPROTO;
 		for (j = 0; j < VCP_VENC_BUFFERS; j++) {
 			if (out.bitstream_cookie && inst->outputs[j].cookie == out.bitstream_cookie)
 				bs = j;
 			if (out.frame_cookie && inst->frames[j] == out.frame_cookie)
 				frame = j;
 		}
-		if ((out.bitstream_cookie && bs < 0) || (out.frame_cookie && frame < 0) ||
-		    (bs >= 0 && out.bytes > inst->outputs[bs].size) ||
-		    (bs < 0 && out.bytes))
+		if ((!out.bitstream_cookie && !out.frame_cookie) ||
+		    (out.bitstream_cookie && bs < 0) || (out.frame_cookie && frame < 0) ||
+		    (bs >= 0 && (out.bytes > inst->outputs[bs].size || (outputs & BIT_ULL(bs)))) ||
+		    (frame >= 0 && (frames & BIT_ULL(frame))) || (bs < 0 && out.bytes)) {
+			dev_err_ratelimited(inst->enc->dev,
+					    "invalid VENC return: slot=%u frame=%d bs=%d bytes=%u\n",
+					    read, frame, bs, out.bytes);
 			return -EPROTO;
+		}
 		if (bs >= 0)
-			inst->outputs[bs].cookie = 0;
+			outputs |= BIT_ULL(bs);
 		if (frame >= 0)
-			inst->frames[frame] = 0;
-		inst->done[(inst->done_read + inst->done_count++) % VCP_VENC_BUFFERS] = out;
+			frames |= BIT_ULL(frame);
+		inst->done[(inst->done_read + inst->done_count + i) % VCP_VENC_BUFFERS] = out;
 		read = (read + 1) % VCP_VENC_BUFFERS;
 	}
+	for (i = 0; i < VCP_VENC_BUFFERS; i++) {
+		if (outputs & BIT_ULL(i))
+			inst->outputs[i].cookie = 0;
+		if (frames & BIT_ULL(i))
+			inst->frames[i] = 0;
+	}
+	inst->done_count += count;
 	WRITE_ONCE(ring->read, cpu_to_le32(read));
 	WRITE_ONCE(ring->count, 0);
 	dma_wmb();
@@ -313,6 +340,7 @@ static int venc_service(struct mtk_vcp_venc_inst *inst, u32 id,
 				 inst->vsi ? le32_to_cpu(READ_ONCE(inst->vsi->free.count)) : 0,
 				 inst->done_count);
 			ret = venc_collect_buffers(inst);
+			complete(&inst->put_buffer);
 			if (ret > 0) {
 				enc->ops->buffers_ready(enc->priv, inst->cookie);
 				ret = 0;
@@ -339,6 +367,8 @@ static int venc_service(struct mtk_vcp_venc_inst *inst, u32 id,
 			id, ret, core, request_value, len);
 	response.hw.hdr.id = cpu_to_le32(id + 0x1000);
 	send_ret = mtk_vcp_ipi_send(enc->vcp, MTK_VCP_ENCODER, &response, len);
+	if (id == VCP_ENC_PUT_BUFFER)
+		return send_ret ?: ret;
 	/* The service result belongs in the reply status. The firmware decides
 	 * whether it fails the outstanding RPC and reports that in *_DONE.
 	 */
@@ -369,8 +399,12 @@ static void venc_receive(void *priv, const void *data, size_t len)
 			goto out;
 		if (id >= VCP_ENC_POWER_ON && id <= VCP_ENC_CHECK_ID) {
 			ret = venc_service(inst, id, data, len);
-			if (ret)
+			if (ret) {
 				venc_fail(inst, ret);
+				/* A bad return can arrive after the last ACK. */
+				if (id == VCP_ENC_PUT_BUFFER)
+					enc->ops->buffers_ready(enc->priv, inst->cookie);
+			}
 			goto out;
 		}
 		if (id == VCP_ENC_TRACE)
@@ -498,6 +532,7 @@ struct mtk_vcp_venc_inst *mtk_vcp_venc_new(struct mtk_vcp_venc *enc)
 	INIT_LIST_HEAD(&inst->dma_buffers);
 	INIT_LIST_HEAD(&inst->dma_pool.buffers);
 	init_completion(&inst->reply);
+	init_completion(&inst->put_buffer);
 	mutex_lock(&enc->rx_lock);
 	if (enc->next_cookie == U64_MAX) {
 		mutex_unlock(&enc->rx_lock);
@@ -866,6 +901,56 @@ static int venc_track_frame(struct mtk_vcp_venc_inst *inst, const struct vcp_ven
 	return 0;
 }
 
+/* Called with api_lock held. ENCODE_DONE acknowledges submission. For
+ * async frames the VCP can have published a result without having sent
+ * PUT_BUFFER yet. Leave the ring to that callback, which takes rx_lock
+ * only. If the notification is lost, collect the outstanding batch here.
+ * No wait is needed for the common empty ring or an earlier PUT_BUFFER.
+ */
+static int venc_finish_submit(struct mtk_vcp_venc_inst *inst, unsigned int mode)
+{
+	struct mtk_vcp_venc *enc = inst->enc;
+	bool async = mode != 2 && !inst->synchronous;
+	int ret = 0;
+
+	mutex_lock(&enc->rx_lock);
+	if (inst->broken) {
+		ret = inst->error ?: -EIO;
+		goto out;
+	}
+	if (async) {
+		bool notified;
+
+		if (!READ_ONCE(inst->vsi->free.count))
+			goto out;
+		reinit_completion(&inst->put_buffer);
+		mutex_unlock(&enc->rx_lock);
+		notified = wait_for_completion_timeout(&inst->put_buffer,
+					msecs_to_jiffies(VCP_VENC_PUT_TIMEOUT_MS));
+		mutex_lock(&enc->rx_lock);
+		if (inst->broken) {
+			ret = inst->error ?: -EIO;
+			goto out;
+		}
+		if (notified || completion_done(&inst->put_buffer))
+			goto out;
+	}
+
+	ret = venc_collect_buffers(inst);
+	if (!ret && !inst->done_count && mode != 4 && !async)
+		ret = -EPROTO;
+	if (ret < 0) {
+		venc_fail(inst, ret);
+	} else if (ret > 0) {
+		if (async)
+			enc->ops->buffers_ready(enc->priv, inst->cookie);
+		ret = 0;
+	}
+out:
+	mutex_unlock(&enc->rx_lock);
+	return ret;
+}
+
 /* api_lock held. tracked distinguishes a local rejection from uncertain
  * firmware acceptance; only the former permits immediate DMA release.
  */
@@ -943,36 +1028,8 @@ static int venc_submit(struct mtk_vcp_venc_inst *inst, unsigned int mode,
 		venc_fail(inst, ret);
 		mutex_unlock(&inst->enc->rx_lock);
 	}
-	if (!ret) {
-		int collected;
-		u32 done_count;
-
-		/*
-		 * Consume the completion ring after every ENCODE_DONE ACK as
-		 * well.  The vendor contract returns a normal async frame from
-		 * VCU_IPIMSG_ENC_PUT_BUFFER only, which the firmware sends as
-		 * soon as the picture is written - but only while its operating
-		 * point is inside what the encoder can complete.  Reading an
-		 * empty ring is harmless, so this makes the completion path
-		 * independent of a notification that may never come.  A missing
-		 * entry is still an error for the sequence header and in
-		 * synchronous mode, where the ACK must carry the bitstream.
-		 */
-		mutex_lock(&inst->enc->rx_lock);
-		collected = inst->broken ? (inst->error ?: -EIO) :
-			venc_collect_buffers(inst);
-		done_count = inst->done_count;
-		if (!collected && !done_count && mode != 4 &&
-		    (mode == 2 || inst->synchronous))
-			collected = -EPROTO;
-		if (collected < 0)
-			venc_fail(inst, collected);
-		mutex_unlock(&inst->enc->rx_lock);
-		dev_dbg(inst->enc->dev,
-			 "VENC ACK buffers: cookie=%#llx mode=%u collected=%d done=%u\n",
-			 inst->cookie, mode, collected, done_count);
-		ret = collected < 0 ? collected : 0;
-	}
+	if (!ret)
+		ret = venc_finish_submit(inst, mode);
 	return ret;
 unlock_rx:
 	mutex_unlock(&inst->enc->rx_lock);

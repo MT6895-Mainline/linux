@@ -11,6 +11,7 @@
 #include <linux/pm.h>
 #include <linux/slab.h>
 #include <linux/sizes.h>
+#include <linux/soc/mediatek/mtk-mml.h>
 #include <linux/vmalloc.h>
 #include <linux/workqueue.h>
 #include <media/v4l2-ctrls.h>
@@ -40,6 +41,10 @@
 static bool vdec_caps_dump;
 module_param_named(caps_dump, vdec_caps_dump, bool, 0644);
 MODULE_PARM_DESC(caps_dump, "dump the firmware decoder capability tables on session boot");
+
+static bool mml_detile = true;
+module_param(mml_detile, bool, 0644);
+MODULE_PARM_DESC(mml_detile, "Use MML for MM21 to NV12 when available");
 
 static bool direct_dbg;
 module_param_named(direct_dbg, direct_dbg, bool, 0644);
@@ -109,10 +114,11 @@ struct vdec_dev {
 	struct device *dev, *bs_dev, *ube_dev;
 	struct mtk_vcp *vcp;
 	struct mtk_vcp_vdec_hw *hw;
+	struct mtk_mml_client *mml;
 	struct video_device video;
 	struct v4l2_device v4l2;
 	struct v4l2_m2m_dev *m2m;
-	struct workqueue_struct *queue;
+	struct workqueue_struct *queue, *convert_queue;
 	struct mutex lock;
 	struct list_head ctx_list;
 	struct mtk_vcp_vdec_engine *engine;
@@ -183,6 +189,11 @@ struct vdec_ctx {
 	bool direct_capture; /* CAPTURE holds the firmware's tiled frame buffer */
 	bool direct_logged; /* frame-buffer mapping reported once per session */
 	struct work_struct work;
+	/* Only one linear conversion may be outstanding per context. */
+	struct work_struct convert_work;
+	struct vdec_surface *converting;
+	struct vb2_v4l2_buffer *convert_dst;
+	u64 convert_ready_ns;
 	wait_queue_head_t wait;
 	atomic_t notification;
 	bool booted, initialized, header, stopping, failed, orphan, released;
@@ -526,6 +537,7 @@ static int session_teardown(struct vdec_ctx *c)
 {
 	int ret = 0, stopped, i;
 
+	flush_work(&c->convert_work);
 	release_direct_slots(c);
 	if (!c->decoder)
 		return 0;
@@ -915,7 +927,7 @@ static void detile_10_plane(__le16 *destination, const u8 *source, u32 words,
  */
 static bool capture_fits(const struct vdec_ctx *c, struct vb2_v4l2_buffer *vb)
 {
-	u32 luma = c->pic.size[0], chroma = c->pic.size[1];
+	size_t luma = c->pic.size[0], chroma = c->pic.size[1];
 
 	/* Direct capture hands the firmware's own MM21/MT2T tiles straight to
 	 * the client, so the buffer only has to hold the two tiled planes -
@@ -928,13 +940,16 @@ static bool capture_fits(const struct vdec_ctx *c, struct vb2_v4l2_buffer *vb)
 	if (c->pic.fourcc == V4L2_PIX_FMT_MT2T)
 		return vb2_plane_size(&vb->vb2_buf, 0) >=
 			(size_t)c->pic.stride * c->pic.buffer_height * 3;
+	/* Linear output may have more row padding than the firmware tiles. */
+	luma = (size_t)capture_stride(c) * c->pic.buffer_height;
+	chroma = luma / 2;
 	if (c->dst_fmt.num_planes == 1)
-		return vb2_plane_size(&vb->vb2_buf, 0) >= (size_t)luma + chroma;
+		return vb2_plane_size(&vb->vb2_buf, 0) >= luma + chroma;
 	return vb2_plane_size(&vb->vb2_buf, 0) >= luma &&
 	       vb2_plane_size(&vb->vb2_buf, 1) >= chroma;
 }
 
-/* CAPTURE is written by the CPU detiler and read by DMA-BUF importers.
+/* CPU fallback CAPTURE is written by the detiler and read by DMA-BUF importers.
  * A persistent GPU/display mapping does not remap (or clean) each frame.
  * Transfer cache ownership around every CPU write, before publishing DONE.
  */
@@ -1038,6 +1053,143 @@ static int deliver_frames_direct(struct vdec_ctx *c)
 	return 0;
 }
 
+static bool deliver_mml(struct vdec_ctx *c, struct vdec_surface *s, struct vb2_buffer *vb)
+{
+	struct mtk_mml_mm21_frame frame = {
+		.src = { s->plane[0].dma, s->plane[1].dma },
+		.width = c->pic.stride,
+		.height = c->pic.buffer_height,
+		.pitch = capture_stride(c),
+		.fps = READ_ONCE(c->operation_rate),
+	};
+	size_t y = (size_t)frame.pitch * frame.height;
+	size_t uv = y / 2, first = vb->num_planes == 1 ? y + uv : y;
+	u64 start;
+
+	if (!c->dev->mml || c->pic.fourcc != V4L2_PIX_FMT_MM21 ||
+	    c->pic.size[0] < (size_t)frame.width * frame.height ||
+	    c->pic.size[1] < (size_t)frame.width * frame.height / 2 ||
+	    vb2_plane_size(vb, 0) < first)
+		return false;
+	frame.dst[0] = plane_dma(vb2_dma_sg_plane_desc(vb, 0), first);
+	if (!frame.dst[0])
+		return false;
+	if (vb->num_planes == 1) {
+		frame.dst[1] = frame.dst[0] + y;
+	} else {
+		if (vb2_plane_size(vb, 1) < uv)
+			return false;
+		frame.dst[1] = plane_dma(vb2_dma_sg_plane_desc(vb, 1), uv);
+		if (!frame.dst[1])
+			return false;
+	}
+	start = ktime_get_ns();
+	if (mtk_mml_mm21_to_nv12(c->dev->mml, &frame))
+		return false;
+	if (perf_sample())
+		pr_info("VCPERF seq=%u mml_us=%llu\n", to_vb2_v4l2_buffer(vb)->sequence,
+			(ktime_get_ns() - start) / 1000);
+	vb2_set_plane_payload(vb, 0, first);
+	if (vb->num_planes == 2)
+		vb2_set_plane_payload(vb, 1, uv);
+	return true;
+}
+
+static int deliver_cpu(struct vdec_ctx *c, struct vdec_surface *s,
+		       struct vb2_v4l2_buffer *vb, u64 ready_ns)
+{
+	int ret;
+
+	ret = capture_sync(&vb->vb2_buf, true);
+	if (ret)
+		return ret;
+	if (c->pic.fourcc == V4L2_PIX_FMT_MT2T) {
+		/* 10-bit output as standard single-plane P010. Luma
+		 * detiles from plane 0; U and V share plane 1 with one
+		 * 8x4 row-major group per 80 bytes and land interleaved
+		 * in the P010 chroma plane.
+		 */
+		__le16 *base = vb2_plane_vaddr(&vb->vb2_buf, 0);
+		u32 stride = c->pic.stride, bh = c->pic.buffer_height;
+		size_t y_words = (size_t)stride * bh;
+		size_t total = (y_words + y_words / 2) * 2;
+
+		if (!base || vb2_plane_size(&vb->vb2_buf, 0) < total) {
+			capture_sync(&vb->vb2_buf, false);
+			return -EFAULT;
+		}
+		surface_cpu_access(c, s);
+		if (perf_sample()) {
+			u64 t0 = ktime_get_ns(), t1, t2;
+
+			detile_10_plane(base, s->plane[0].cpu, stride,
+					1, stride, bh);
+			t1 = ktime_get_ns();
+			detile_10_chroma(base + y_words, s->plane[1].cpu,
+					 stride, bh);
+			t2 = ktime_get_ns();
+			pr_info("VCPERF seq=%u ready_us=%llu y_us=%llu c_us=%llu\n",
+				vb->sequence, (t0 - ready_ns) / 1000,
+				(t1 - t0) / 1000, (t2 - t1) / 1000);
+		} else {
+			detile_10_plane(base, s->plane[0].cpu, stride,
+					1, stride, bh);
+			detile_10_chroma(base + y_words, s->plane[1].cpu,
+					 stride, bh);
+		}
+		vb2_set_plane_payload(&vb->vb2_buf, 0, total);
+	} else {
+		u32 pitch = capture_stride(c), bh = c->pic.buffer_height;
+		size_t ysize = (size_t)pitch * bh;
+		bool single = vb->vb2_buf.num_planes == 1;
+		void *y = vb2_plane_vaddr(&vb->vb2_buf, 0);
+		void *uv = single && y ? y + ysize : NULL;
+		bool trace = perf_sample();
+		u64 t0 = 0, t1 = 0;
+
+		if (!single)
+			uv = vb2_plane_vaddr(&vb->vb2_buf, 1);
+		if (!y || !uv) {
+			capture_sync(&vb->vb2_buf, false);
+			return -EFAULT;
+		}
+		surface_cpu_access(c, s);
+		if (trace)
+			t0 = ktime_get_ns();
+		detile(y, s->plane[0].cpu, c->pic.stride, pitch, bh, 32);
+		if (trace)
+			t1 = ktime_get_ns();
+		detile(uv, s->plane[1].cpu, c->pic.stride, pitch, bh / 2, 16);
+		if (trace)
+			pr_info("VCPERF seq=%u ready_us=%llu y_us=%llu c_us=%llu\n",
+				vb->sequence, (t0 - ready_ns) / 1000,
+				(t1 - t0) / 1000, (ktime_get_ns() - t1) / 1000);
+		vb2_set_plane_payload(&vb->vb2_buf, 0, single ? ysize * 3 / 2 : ysize);
+		if (!single)
+			vb2_set_plane_payload(&vb->vb2_buf, 1, ysize / 2);
+	}
+	/* The firmware may still retain this picture as a reference. */
+	dma_sync_sgtable_for_device(c->dev->dev, s->sgt, DMA_BIDIRECTIONAL);
+	return capture_sync(&vb->vb2_buf, false);
+}
+
+/* The VCP can decode the next picture while MML reads this one. Keep
+ * the private source out of the firmware free list until conversion finishes.
+ * Only this worker completes the removed CAPTURE buffer.
+ */
+static void convert_work(struct work_struct *work)
+{
+	struct vdec_ctx *c = container_of(work, struct vdec_ctx, convert_work);
+	struct vb2_v4l2_buffer *vb = c->convert_dst;
+	struct vdec_surface *s = READ_ONCE(c->converting);
+	int ret = 0;
+
+	if (!deliver_mml(c, s, &vb->vb2_buf))
+		ret = deliver_cpu(c, s, vb, c->convert_ready_ns);
+	smp_store_release(&c->converting, NULL);
+	v4l2_m2m_buf_done(vb, ret ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
+}
+
 static int deliver_frames(struct vdec_ctx *c)
 {
 	struct vb2_v4l2_buffer *vb;
@@ -1051,138 +1203,12 @@ static int deliver_frames(struct vdec_ctx *c)
 		struct vdec_surface *s = &c->surfaces[p->surface];
 		int ret;
 
+		/* Preserve display order across the asynchronous and CPU paths. */
+		flush_work(&c->convert_work);
 		v4l2_m2m_dst_buf_remove(c->fh.m2m_ctx);
 		if (!capture_fits(c, vb)) {
 			v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
 			continue;
-		}
-		ret = capture_sync(&vb->vb2_buf, true);
-		if (ret) {
-			v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
-			return ret;
-		}
-		if (c->pic.fourcc == V4L2_PIX_FMT_MT2T) {
-			/* 10-bit output as standard single-plane P010. Luma
-			 * detiles from plane 0; U and V share plane 1 with one
-			 * 8x4 row-major group per 80 bytes and land interleaved
-			 * in the P010 chroma plane.
-			 */
-			__le16 *base = vb2_plane_vaddr(&vb->vb2_buf, 0);
-			u32 stride = c->pic.stride, bh = c->pic.buffer_height;
-			size_t y_words = (size_t)stride * bh;
-			size_t total = (y_words + y_words / 2) * 2;
-
-			if (!base || vb2_plane_size(&vb->vb2_buf, 0) < total) {
-				capture_sync(&vb->vb2_buf, false);
-				v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
-				return -EFAULT;
-			}
-			surface_cpu_access(c, s);
-			if (perf_sample()) {
-				u64 t0 = ktime_get_ns(), t1, t2;
-
-				detile_10_plane(base, s->plane[0].cpu, stride,
-						1, stride, bh);
-				t1 = ktime_get_ns();
-				detile_10_chroma(base + y_words, s->plane[1].cpu,
-						 stride, bh);
-				t2 = ktime_get_ns();
-				pr_info("VCPERF seq=%u ready_us=%llu y_us=%llu c_us=%llu\n",
-					c->sequence, (t0 - p->fw_done_ns) / 1000,
-					(t1 - t0) / 1000, (t2 - t1) / 1000);
-			} else {
-				detile_10_plane(base, s->plane[0].cpu, stride,
-						1, stride, bh);
-				detile_10_chroma(base + y_words, s->plane[1].cpu,
-						 stride, bh);
-			}
-			vb2_set_plane_payload(&vb->vb2_buf, 0, total);
-			goto delivered;
-		}
-		if (c->dst_fmt.num_planes == 1) {
-			u8 *base = vb2_plane_vaddr(&vb->vb2_buf, 0);
-
-			if (!base) {
-				capture_sync(&vb->vb2_buf, false);
-				v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
-				return -EFAULT;
-			}
-			surface_cpu_access(c, s);
-			if (perf_sample()) {
-				u64 t0 = ktime_get_ns(), t1, t2;
-
-				detile(base, s->plane[0].cpu,
-				       c->pic.stride, capture_stride(c),
-				       c->pic.buffer_height, 32);
-				t1 = ktime_get_ns();
-				detile(base + (size_t)capture_stride(c) * c->pic.buffer_height,
-				       s->plane[1].cpu, c->pic.stride,
-				       capture_stride(c), c->pic.buffer_height / 2,
-				       16);
-				t2 = ktime_get_ns();
-				pr_info("VCPERF seq=%u ready_us=%llu y_us=%llu c_us=%llu\n",
-					c->sequence, (t0 - p->fw_done_ns) / 1000,
-					(t1 - t0) / 1000, (t2 - t1) / 1000);
-			} else {
-				detile(base, s->plane[0].cpu,
-				       c->pic.stride, capture_stride(c),
-				       c->pic.buffer_height, 32);
-				detile(base + (size_t)capture_stride(c) * c->pic.buffer_height,
-				       s->plane[1].cpu, c->pic.stride,
-				       capture_stride(c), c->pic.buffer_height / 2,
-				       16);
-			}
-			vb2_set_plane_payload(&vb->vb2_buf, 0,
-					      (size_t)capture_stride(c) *
-						      c->pic.buffer_height * 3 / 2);
-		} else {
-			void *y = vb2_plane_vaddr(&vb->vb2_buf, 0);
-			void *uv = vb2_plane_vaddr(&vb->vb2_buf, 1);
-
-			if (!y || !uv) {
-				capture_sync(&vb->vb2_buf, false);
-				v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
-				return -EFAULT;
-			}
-			surface_cpu_access(c, s);
-			if (perf_sample()) {
-				u64 t0 = ktime_get_ns(), t1, t2;
-
-				detile(y, s->plane[0].cpu,
-				       c->pic.stride, capture_stride(c),
-				       c->pic.buffer_height, 32);
-				t1 = ktime_get_ns();
-				detile(uv, s->plane[1].cpu,
-				       c->pic.stride, capture_stride(c),
-				       c->pic.buffer_height / 2, 16);
-				t2 = ktime_get_ns();
-				pr_info("VCPERF seq=%u ready_us=%llu y_us=%llu c_us=%llu\n",
-					c->sequence, (t0 - p->fw_done_ns) / 1000,
-					(t1 - t0) / 1000, (t2 - t1) / 1000);
-			} else {
-				detile(y, s->plane[0].cpu,
-				       c->pic.stride, capture_stride(c),
-				       c->pic.buffer_height, 32);
-				detile(uv, s->plane[1].cpu,
-				       c->pic.stride, capture_stride(c),
-				       c->pic.buffer_height / 2, 16);
-			}
-			vb2_set_plane_payload(&vb->vb2_buf, 0,
-					      (size_t)capture_stride(c) *
-						      c->pic.buffer_height);
-			vb2_set_plane_payload(&vb->vb2_buf, 1,
-					      (size_t)capture_stride(c) *
-						      c->pic.buffer_height / 2);
-		}
-delivered:
-		/* CPU access above is read-only; firmware may still retain this
-		 * picture as a reference. Return DMA ownership before reuse.
-		 */
-		dma_sync_sgtable_for_device(c->dev->dev, s->sgt, DMA_BIDIRECTIONAL);
-		ret = capture_sync(&vb->vb2_buf, false);
-		if (ret) {
-			v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
-			return ret;
 		}
 		vb->vb2_buf.timestamp = p->timestamp;
 		vb->field = V4L2_FIELD_NONE;
@@ -1190,12 +1216,19 @@ delivered:
 		s->pending = false;
 		c->pending_read = (c->pending_read + 1) % DEC_SURFACES;
 		c->pending_count--;
-		v4l2_m2m_buf_done(vb, VB2_BUF_STATE_DONE);
-		VCPDBG("deliver: frame seq=%u ts=%llu left=%u\n", vb->sequence,
-		       vb->vb2_buf.timestamp, c->pending_count);
+		if (c->pic.fourcc == V4L2_PIX_FMT_MM21 && c->dev->mml &&
+		    READ_ONCE(mml_detile)) {
+			WRITE_ONCE(c->converting, s);
+			c->convert_dst = vb;
+			c->convert_ready_ns = p->fw_done_ns;
+			queue_work(c->dev->convert_queue, &c->convert_work);
+			continue;
+		}
+		ret = deliver_cpu(c, s, vb, p->fw_done_ns);
+		v4l2_m2m_buf_done(vb, ret ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
+		if (ret)
+			return ret;
 	}
-	VCPDBG("deliver: out pending=%u dstq=%u\n", c->pending_count,
-	       v4l2_m2m_num_dst_bufs_ready(c->fh.m2m_ctx));
 	return 0;
 }
 
@@ -1331,7 +1364,7 @@ static int queue_surfaces(struct vdec_ctx *c)
 	for (i = 0; i < c->pool_count; i++) {
 		struct vdec_surface *s = &c->surfaces[i];
 
-		if (!s->free || s->pending)
+		if (!s->free || s->pending || s == smp_load_acquire(&c->converting))
 			continue;
 		s->free = false;
 		s->cookie = ++c->next_cookie;
@@ -1678,23 +1711,8 @@ static int allocate_surfaces(struct vdec_ctx *c)
 	return 0;
 }
 
-/* Fill in the buffer layout for the picture the firmware parsed. The firmware
- * geometry is fixed, but the client chooses between the supported single- and
- * multi-planar layouts when it negotiates CAPTURE. 10-bit pictures convert
- * to standard single-plane P010.
- */
-/* The picture geometry is firmware-owned; only the layout family is the
- * client's choice. Linear NV12/P010 is what the CPU detiler produces; MM21 and
- * MT2T are the firmware's own tile layouts, handed over untouched so the frame
- * never leaves the buffer the decoder wrote it into.
- */
-/* The CPU detiler writes the picture into a client-allocated buffer whose row
- * pitch comes from gralloc, which aligns every stride to 64 bytes.  The
- * firmware geometry is only 16-byte aligned, so for widths such as 852 (stride
- * 864, gralloc 896) the driver used to write rows 864 bytes apart into a buffer
- * laid out with 896-byte rows: every line was shifted by 32 bytes, which is the
- * sheared, green-tinged picture those streams showed.  Expose the alignment the
- * consumer uses, and keep the firmware stride only for the tile math.
+/* Firmware tiles use the coded stride. Both MML and CPU conversion must
+ * write linear rows at the negotiated 64-byte pitch (e.g. 864 -> 896).
  */
 static u32 capture_stride(const struct vdec_ctx *c)
 {
@@ -1966,7 +1984,7 @@ static int vdec_s_ctrl(struct v4l2_ctrl *ctrl)
 
 	switch (ctrl->id) {
 	case V4L2_CID_MPEG_MTK_DECODE_OPERATION_RATE:
-		c->operation_rate = ctrl->val;
+		WRITE_ONCE(c->operation_rate, ctrl->val);
 		break;
 	default:
 		return 0;
@@ -2359,6 +2377,7 @@ static void decode_work(struct work_struct *work)
 		struct vb2_v4l2_buffer *dst = v4l2_m2m_dst_buf_remove(m);
 		const struct v4l2_event event = { .type = V4L2_EVENT_EOS };
 
+		flush_work(&c->convert_work);
 		VCPDBG("work: drain complete, dst=%s\n", dst ? "available" : "none");
 		if (dst) {
 			vb2_set_plane_payload(&dst->vb2_buf, 0, 0);
@@ -2699,6 +2718,7 @@ static void stop_streaming(struct vb2_queue *q)
 	WRITE_ONCE(c->stopping, true);
 	wake_up(&c->wait);
 	flush_work(&c->work);
+	flush_work(&c->convert_work);
 	/* Direct capture holds CAPTURE buffers that are no longer on the m2m
 	 * ready list, because they are the firmware's frame buffers. STREAMOFF
 	 * has to take them back or vb2 refuses to release the queue - and since
@@ -3091,6 +3111,7 @@ static int vdec_open(struct file *file)
 	INIT_LIST_HEAD(&c->list);
 	c->next_cookie = 0x1000;
 	INIT_WORK(&c->work, decode_work);
+	INIT_WORK(&c->convert_work, convert_work);
 	init_waitqueue_head(&c->wait);
 	atomic_set(&c->notification, 0);
 	v4l2_fh_init(&c->fh, &d->video);
@@ -3229,6 +3250,14 @@ static int vdec_probe(struct platform_device *pdev)
 	d->hw = mtk_vcp_vdec_hw_create(pdev, d->vcp, d->ube_dev);
 	if (IS_ERR(d->hw))
 		return PTR_ERR(d->hw);
+	d->mml = devm_mtk_mml_get(d->dev);
+	if (d->mml) {
+		/* decode_work is a reclaim worker and waits for this queue. */
+		d->convert_queue = devm_alloc_ordered_workqueue(d->dev, "mtk-vcp-detile",
+							       WQ_MEM_RECLAIM);
+		if (!d->convert_queue)
+			d->mml = NULL;
+	}
 	d->queue = alloc_ordered_workqueue("mtk-vcp-vdec", WQ_MEM_RECLAIM | WQ_FREEZABLE);
 	if (!d->queue)
 		return -ENOMEM;
@@ -3321,21 +3350,18 @@ static struct platform_driver dma_driver = {
 		.suppress_bind_attrs = true,
 	},
 };
+static struct platform_driver * const vdec_drivers[] = {
+	&dma_driver,
+	&vdec_driver,
+};
+
 static int __init vdec_init(void)
 {
-	int ret = platform_driver_register(&dma_driver);
-
-	if (ret)
-		return ret;
-	ret = platform_driver_register(&vdec_driver);
-	if (ret)
-		platform_driver_unregister(&dma_driver);
-	return ret;
+	return platform_register_drivers(vdec_drivers, ARRAY_SIZE(vdec_drivers));
 }
 static void __exit vdec_exit(void)
 {
-	platform_driver_unregister(&vdec_driver);
-	platform_driver_unregister(&dma_driver);
+	platform_unregister_drivers(vdec_drivers, ARRAY_SIZE(vdec_drivers));
 }
 module_init(vdec_init);
 module_exit(vdec_exit);

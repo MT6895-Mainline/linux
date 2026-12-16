@@ -15,7 +15,6 @@
 ccflags-y += -I$(srctree)/drivers/gpu/drm/mediatek/mediatek_v2 \
              -I$(srctree)/drivers/devfreq \
              -I$(srctree)/drivers/dma-buf/heaps/ \
-             -I$(srctree)/drivers/misc/mediatek/mmdvfs \
              -I$(srctree)/drivers/misc/mediatek/smi \
              -I$(srctree)/drivers/misc/mediatek/include \
              -I$(srctree)/drivers/misc/mediatek/include/mt-plat \
@@ -32,6 +31,7 @@ mtk-mml-legacy-objs := mtk-mml.o
 
 mtk-mml-objs += mtk-mml-driver.o
 mtk-mml-objs += mtk-mml-core.o
+mtk-mml-objs += mtk-mml-m2m.o
 mtk-mml-objs += mtk-mml-tile.o
 mtk-mml-objs += mtk-mml-pq-core.o
 mtk-mml-objs += mtk-mml-drm-adaptor.o

@@ -465,6 +465,7 @@ static int vdec_break_core(struct mtk_vcp_vdec_hw *hw, unsigned int index)
 	}
 	writel(1, core->vld + VDEC_SW_RESET);
 	writel(0, core->vld + VDEC_SW_RESET);
+	writel(readl(core->misc + VDEC_BREAK) & ~BIT(0), core->misc + VDEC_BREAK);
 	/* Complete the reset write before disabling its clock or PM domain. */
 	readl(core->vld + VDEC_SW_RESET);
 	reinit_completion(&core->irq_done);

@@ -125,6 +125,7 @@ struct mml_tile_output;
 
 struct mml_task_ops {
 	void (*queue)(struct mml_task *task, u32 pipe);
+	/* Optional for callers retaining the task until frame_done. */
 	void (*submit_done)(struct mml_task *task);
 	void (*frame_done)(struct mml_task *task);
 	/* optional: adaptor may use frame_done to handle error */
@@ -223,8 +224,6 @@ struct mml_topology_ops {
 struct mml_path_client {
 	/* running tasks on same cients from all configs */
 	struct list_head tasks;
-	/* lock to this client */
-	struct mutex clt_mutex;
 	/* current throughput */
 	u32 throughput;
 };
@@ -238,6 +237,7 @@ struct mml_topology_cache {
 	u32 opp_speeds[MML_MAX_OPPS];
 	int opp_volts[MML_MAX_OPPS];
 	u64 freq_max;
+	/* Protect the shared OPP vote and the per-client task lists. */
 	struct mutex qos_mutex;
 };
 
@@ -295,12 +295,13 @@ struct mml_frame_config {
 
 	/* core */
 	const struct mml_task_ops *task_ops;
+	/* Optional when the caller holds the configuration through frame_done. */
 	const struct mml_config_ops *cfg_ops;
 
 	/* workqueue for handling slow part of task done */
 	struct workqueue_struct *wq_done;
 
-	/* kthread worker for task done, assign from ctx */
+	/* Optional worker for early fence signaling and cache invalidation. */
 	struct kthread_worker *ctx_kt_done;
 
 	/* use on context wq_destroy */
@@ -345,6 +346,8 @@ struct mml_file_buf {
 };
 
 struct mml_task_buffer {
+	/* Non-NULL for planes already mapped and owned by the client. */
+	struct device *mapped_dev;
 	struct mml_file_buf src;
 	struct mml_file_buf dest[MML_MAX_OUTPUTS];
 	u8 dest_cnt;
@@ -414,7 +417,8 @@ struct mml_task {
 	struct work_struct work_config[MML_PIPE_CNT];
 	struct work_struct wq_work_done;
 	struct kthread_work kt_work_done;
-	atomic_t pipe_done;
+	atomic_t pipe_done; /* Bit per completed pipe, including submission failures. */
+	int err; /* First error from configuration, submission or CMDQ. */
 
 	/* mml pq task */
 	struct mml_pq_task *pq_task;
@@ -485,6 +489,7 @@ struct mml_comp_debug_ops {
 };
 
 struct mml_comp {
+	struct device *dev;
 	u32 id;
 	u32 sub_idx;
 	void __iomem *base;
@@ -678,6 +683,14 @@ void mml_core_init_config(struct mml_frame_config *cfg);
  * @cfg: The frame config to be deinit.
  */
 void mml_core_deinit_config(struct mml_frame_config *cfg);
+
+struct mml_m2m;
+struct mtk_mml_mm21_frame;
+
+void mml_core_cancel_task(struct mml_task *task);
+int mml_m2m_convert(struct mml_dev *mml, struct mml_m2m **ctx, struct device *client,
+		    const struct mtk_mml_mm21_frame *frame);
+void mml_m2m_destroy(struct mml_m2m *ctx);
 
 /**
  * mml_core_config_task - config the task in current thread

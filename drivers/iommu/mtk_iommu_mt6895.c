@@ -264,6 +264,7 @@ static bool pd_sta[MM_IOMMU_NUM];
 static spinlock_t tlb_locks[MM_IOMMU_NUM];
 static struct notifier_block mtk_pd_notifiers[MM_IOMMU_NUM];
 static bool hypmmu_type2_en;
+static bool hypmmu_unavailable;
 static struct mutex init_mutexs[PGTBALE_NUM];
 static struct mutex group_mutexs[MTK_IOMMU_GROUP_MAX];
 static atomic_t init_once_flag = ATOMIC_INIT(0);
@@ -760,6 +761,8 @@ static bool mtee_hypmmu_type2_enabled(void)
 
 	arm_smccc_smc(HYP_PMM_GET_HYPMMU_TYPE2_EN, 0, 0, 0, 0, 0, 0, 0, &smc_res);
 	pr_info("%s, hyp-mmu ret:%lu\n", __func__, smc_res.a0);
+	if ((u32)smc_res.a0 == 0xffffffffU)
+		WRITE_ONCE(hypmmu_unavailable, true);
 	if (smc_res.a0 == 1) {
 		hypmmu_type2_en = true;
 		return true;
@@ -826,6 +829,9 @@ static int iova_secure_map(struct mtk_iommu_data *data, unsigned long iova,
 
 	ret = iova_is_secure(data, iova, size);
 	if (!ret)
+		return 0;
+
+	if (READ_ONCE(hypmmu_unavailable))
 		return 0;
 
 	if (mapped)
@@ -1233,8 +1239,8 @@ static irqreturn_t mtk_iommu_dump_sec_bank(struct mtk_iommu_data *data,
 	fault_pa = (u64)fault_pa_32;
 	fault_pa |= (u64)pa34_32 << 32;
 
-	layer = fault_iova & F_MMU_FAULT_VA_LAYER_BIT;
-	write = fault_iova & F_MMU_FAULT_VA_WRITE_BIT;
+	layer = fault_iova_32 & F_MMU_FAULT_VA_LAYER_BIT;
+	write = fault_iova_32 & F_MMU_FAULT_VA_WRITE_BIT;
 	pr_info("%s fault iova=0x%llx pa=0x%llx layer=%d %s\n",
 		dev_name(dev), fault_iova, fault_pa, layer,
 		write ? "write" : "read");
@@ -1988,6 +1994,50 @@ static int mtk_iommu_sync_map(struct iommu_domain *domain, unsigned long iova,
 		return ret;
 	}
 
+	if (dom->data->plat_data->iommu_type == MM_IOMMU &&
+	    dom->data->plat_data->iommu_id == MDP_IOMMU &&
+	    iova_is_secure(dom->data, iova, size)) {
+		phys_addr_t ttbr_pa =
+			(((phys_addr_t)(dom->cfg.arm_v7s_cfg.ttbr & 7)) << 32) |
+			(dom->cfg.arm_v7s_cfg.ttbr & MMU_PT_ADDR_MASK);
+		u32 *l1 = phys_to_virt(ttbr_pa);
+		unsigned int start_idx = iova >> 20;
+		unsigned int end_idx = (iova + size - 1) >> 20;
+		unsigned int idx;
+
+		for (idx = start_idx; idx <= end_idx; idx++) {
+			struct arm_smccc_res res = { 0 };
+			u32 pte = l1[idx];
+
+			if ((pte & 0x3U) == 0x1U) {
+				phys_addr_t l2_pa = (pte & 0xFFFFFC00U) |
+						    ((phys_addr_t)(pte & 0x200U) << 23) |
+						    ((phys_addr_t)(pte & 0x30U) << 29);
+				u32 *l2 = phys_to_virt(l2_pa);
+				unsigned long cur = max(iova, (unsigned long)idx << 20);
+				unsigned long end = min(iova + size, ((unsigned long)(idx + 1)) << 20);
+
+				for (; cur < end; cur += SZ_4K) {
+					unsigned int l2_idx = (cur >> 12) & 0xFFU;
+					u32 l2_pte = l2[l2_idx] | 0x4U;
+					u64 payload = (1ULL << 63) |
+						      ((u64)l2_idx << 46) |
+						      ((u64)(idx & 0x3FFFU) << 32) |
+						      l2_pte;
+
+					arm_smccc_smc(0xC200052C, 4, payload,
+						      0, 0, 0, 0, 0, &res);
+				}
+			} else if ((pte & 0x3U) == 0x2U) {
+				u32 val = (pte & 0xFFF00230U) | 0x6U;
+
+				arm_smccc_smc(0xC200052C, 4, ((u64)(idx & 0x3FFFU) << 32) | val,
+					      0, 0, 0, 0, 0, &res);
+			}
+		}
+		mtk_iommu_tlb_flush_all(dom->data);
+	}
+
 	mtk_iommu_tlb_flush_range_sync(iova, size, size, dom->data);
 	return 0;
 }
@@ -2105,6 +2155,20 @@ if (!region)
 return;
 
 list_add_tail(&region->list, head);
+}
+/* 设备树声明的固定 IOVA 保留区（VCP 共享内存），避免 DMA 分配器复用。 */
+{
+u32 iova_cells[2], size;
+if (!of_property_read_u32_array(dev->of_node, "mediatek,resv-iova",
+				iova_cells, 2) &&
+    !of_property_read_u32(dev->of_node, "mediatek,resv-iova-size",
+			  &size) && size) {
+u64 iova = ((u64)iova_cells[0] << 32) | iova_cells[1];
+region = iommu_alloc_resv_region(iova, size, prot,
+				 IOMMU_RESV_RESERVED, GFP_KERNEL);
+if (region)
+list_add_tail(&region->list, head);
+}
 }
 }
 

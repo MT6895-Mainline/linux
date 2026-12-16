@@ -34,6 +34,7 @@ SHIM = r'''
 #include <string.h>
 #include <linux/videodev2.h>
 typedef uint32_t u32;
+typedef uint64_t u64;
 #ifndef V4L2_PIX_FMT_HEIF
 #define V4L2_PIX_FMT_HEIF v4l2_fourcc('H','E','I','F')
 #endif
@@ -99,14 +100,21 @@ int main(void)
         &mt8195_pdata, &mt6895_pdata};
     const u32 formats[] = {V4L2_PIX_FMT_NV12M, V4L2_PIX_FMT_NV21M,
         V4L2_PIX_FMT_YUV420M, V4L2_PIX_FMT_YVU420M, V4L2_PIX_FMT_NV12,
-        V4L2_PIX_FMT_NV21, V4L2_PIX_FMT_YUV420, V4L2_PIX_FMT_YVU420, V4L2_PIX_FMT_P010};
+        V4L2_PIX_FMT_NV21, V4L2_PIX_FMT_YUV420, V4L2_PIX_FMT_YVU420,
+        V4L2_PIX_FMT_ABGR32, V4L2_PIX_FMT_ARGB32, V4L2_PIX_FMT_RGB32, V4L2_PIX_FMT_P010};
+    struct vcp_venc_input_layout nv12;
+    assert(!vcp_venc_calc_layout(V4L2_PIX_FMT_NV12, 1920, 1088, &nv12));
+    assert(!vcp_venc_crop_source_layout(&nv12, 1920, 1088, 1920, 1080, false));
+    assert(nv12.component[1].src_offset == 1920 * 1080);
+    assert(nv12.component[1].dst_offset == 1920 * 1088);
+    assert(nv12.src_size[0] == 1920 * 1080 * 3 / 2);
     for (unsigned p = 0; p < ARRAY_SIZE(platforms); p++) {
         const struct mtk_vcodec_enc_pdata *pd = platforms[p];
         bool vcp = pd->uses_vcp;
         struct mock_dev dev = {pd};
         struct mtk_vcodec_enc_ctx c = {.dev = &dev};
         struct file file = {&c};
-        assert(pd->num_output_formats == (vcp ? 9 : 4));
+        assert(pd->num_output_formats == (vcp ? ARRAY_SIZE(formats) : 4));
         for (unsigned i = 0; i < ARRAY_SIZE(formats); i++) {
             struct v4l2_fmtdesc desc = {.index = i};
             bool supported = vcp || i < 4;
@@ -133,7 +141,7 @@ int main(void)
         assert(!!(header_skip & BIT(V4L2_MPEG_VIDEO_HEADER_MODE_SEPARATE)) == vcp);
         assert(!(header_skip & BIT(V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME)));
     }
-    puts("PASS: 7 encoder platforms, ENUM/TRY/S_FMT for 9 inputs and HEADER_MODE menus/defaults");
+    puts("PASS: 7 encoder platforms, 12 inputs, NV12 crop and HEADER_MODE menus/defaults");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='vcp-encoder-caps-') as tmp:

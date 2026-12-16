@@ -458,6 +458,8 @@ static s32 wrot_prepare(struct mml_comp *comp, struct mml_task *task,
 
 	/* initialize component frame data for current frame config */
 	wrot_frm = kzalloc(sizeof(*wrot_frm), GFP_KERNEL);
+	if (!wrot_frm)
+		return -ENOMEM;
 	ccfg->data = wrot_frm;
 
 	/* cache out index for easy use */
@@ -2211,7 +2213,7 @@ static int probe(struct platform_device *pdev)
 
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
 	if (ret)
-		dev_err(dev, "fail to config wrot dma mask %d\n", ret);
+		return dev_err_probe(dev, ret, "failed to set DMA mask\n");
 
 	ret = mml_comp_init(pdev, &priv->comp);
 	if (ret) {
@@ -2221,12 +2223,9 @@ static int probe(struct platform_device *pdev)
 
 	/* init larb for smi and mtcmos */
 	ret = mml_comp_init_larb(&priv->comp, dev);
-	if (ret) {
-		if (ret == -EPROBE_DEFER)
-			return ret;
-		dev_err(dev, "fail to init component %u larb ret %d",
-			priv->comp.id, ret);
-	}
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to init component %u larb\n",
+				     priv->comp.id);
 
 	/* store smi larb con register for later use */
 	priv->smi_larb_con = priv->comp.larb_base +
