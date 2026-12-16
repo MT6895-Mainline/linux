@@ -189,12 +189,6 @@ int cfm_dt_parse(struct connfem_context *cfm)
 		}
 	} else {
 		np = of_get_child_by_name(dn, CFM_DT_NODE_EPAELNA);
-		if (!np && of_machine_is_compatible("xiaomi,rubens")) {
-			pr_info("Missing '%s', trying '%s'",
-				CFM_DT_NODE_EPAELNA,
-				CFM_DT_NODE_EPAELNA_MTK);
-			np = of_get_child_by_name(dn, CFM_DT_NODE_EPAELNA_MTK);
-		}
 	}
 
 	if (np) {
