@@ -7,6 +7,7 @@
  * Author: Chunfeng Yun <chunfeng.yun@mediatek.com>
  */
 
+#include <linux/property.h>
 #include <linux/string_choices.h>
 #include "mtu3.h"
 #include "mtu3_dr.h"
@@ -130,9 +131,8 @@ int ssusb_set_vbus(struct otg_switch_mtk *otg_sx, int is_on)
 }
 
 /*
- * Xaga routes VBUS detection through its external Type-C controller. Match
- * the vendor MT6895 device-mode setup: this overrides the MAC's VBUS input,
- * not the physical VBUS supply. TCPM's DEVICE/NONE events assert/clear it.
+ * On boards with external VBUS detection, follow TCPM attachment events
+ * for the MAC's VBUS input. The physical supply is controlled separately.
  */
 static void ssusb_set_device_vbus(struct ssusb_mtk *ssusb, bool valid)
 {
@@ -461,7 +461,8 @@ int ssusb_otg_switch_init(struct ssusb_mtk *ssusb)
 	INIT_WORK(&otg_sx->dr_work, ssusb_mode_sw_work);
 	mutex_init(&otg_sx->role_lock);
 	otg_sx->sw_vbus_detect = otg_sx->role_sw_used &&
-		of_machine_is_compatible("xiaomi,xaga");
+		(of_machine_is_compatible("xiaomi,xaga") ||
+		 device_property_read_bool(ssusb->dev, "mediatek,force-vbus"));
 
 	if (otg_sx->manual_drd_enabled)
 		ssusb_dr_debugfs_init(ssusb);
