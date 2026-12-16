@@ -5414,6 +5414,11 @@ static const struct soc_enum misc_control_enum[] = {
 	SOC_ENUM_SINGLE_EXT(ARRAY_SIZE(off_on_function), off_on_function),
 };
 
+/*
+ * On Rubens, restoring PMIC_REG_CLEAR even as Off enables the receiver
+ * outside DAPM and adds noise to the left headphone channel.
+ */
+#ifndef CONFIG_XIAOMI_RUBENS
 static int mt6368_pmic_reg_clear_get(struct snd_kcontrol *kcontrol,
       struct snd_ctl_elem_value *ucontrol)
 {
@@ -5607,6 +5612,7 @@ static int mt6368_rcv_dcc_set(struct snd_kcontrol *kcontrol,
 
 	return 0;
 }
+#endif
 
 static const struct snd_kcontrol_new mt6368_snd_misc_controls[] = {
 	SOC_ENUM_EXT("Headphone Plugged In", misc_control_enum[0],
@@ -5614,8 +5620,10 @@ static const struct snd_kcontrol_new mt6368_snd_misc_controls[] = {
 	SOC_SINGLE_EXT("Audio HP ImpeDance Setting",
 		       SND_SOC_NOPM, 0, 0x10000, 0,
 		       hp_impedance_get, NULL),
+#ifndef CONFIG_XIAOMI_RUBENS
 	SOC_ENUM_EXT("PMIC_REG_CLEAR", misc_control_enum[0],
 		     mt6368_pmic_reg_clear_get, mt6368_rcv_dcc_set),
+#endif
 	SOC_ENUM_EXT("DMic Used", misc_control_enum[0], dmic_used_get, NULL),
 };
 

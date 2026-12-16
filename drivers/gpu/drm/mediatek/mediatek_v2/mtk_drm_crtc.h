@@ -697,6 +697,7 @@ struct mtk_drm_crtc {
 	struct mtk_drm_plane *planes;
 	unsigned int layer_nr;
 	bool pending_planes;
+	bool boot_layer_pending;
 
 	void __iomem *config_regs;
 	resource_size_t config_regs_pa;

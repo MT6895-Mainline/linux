@@ -633,22 +633,13 @@
  * takes over. Keep simplefb enabled during bring-up as a fallback.
  */
 
-/*
- * USB manual OTG:
- * - dr_mode="otg" keeps both host and device paths available.
- * - usb-role-switch + role-switch-default-mode="device" expose a sysfs role
- *   switch for manual host/device selection (no automatic Type-C detect yet).
- * - vbus-supply is the MT6375 charger OTG regulator needed to source 5V in
- *   host mode.
- * - The t-phy software role switch is kept, and role-switch-default-mode="device"
- *   is set on the xHCI node so the PHY initializes in device mode.
- */
-
+/* MT6375 TCPM reports attachment and controls the OTG power supply. */
 &ssusb {
 	status = "okay";
 	dr_mode = "otg";
 	maximum-speed = "high-speed";
 	usb-role-switch;
+	mediatek,force-vbus;
 	role-switch-default-mode = "peripheral";
 	vusb33-supply = <&vusb33>;
 	vbus-supply = <&otg_vbus>;
@@ -1577,7 +1568,17 @@ bias-disable;
  * SoC so LK sees a normal warm AP_WDT reboot and the DRAM contents survive.
  */
 &watchdog {
+	compatible = "mediatek,mt6895-wdt", "mediatek,mt6589-wdt",
+		     "syscon", "simple-mfd";
 	mediatek,disable-extrst;
+
+	/* Xiaomi LK reads the boot mode from the low four bits of NONRST_REG2. */
+	reboot-mode {
+		compatible = "syscon-reboot-mode";
+		offset = <0x24>;
+		mask = <0xf>;
+		mode-bootloader = <3>;
+	};
 };
 
 /*

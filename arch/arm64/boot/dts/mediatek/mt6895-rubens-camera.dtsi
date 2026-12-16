@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-2.0 OR MIT
+/*
+ * The inherited board DTS includes Xaga's camera wiring. Drop its
+ * endpoints, I2C clients and pin groups before describing Rubens.
+ */
+/delete-node/ &seninf_csi_port_0;
+/delete-node/ &seninf_csi_port_1;
+/delete-node/ &seninf_csi_port_2;
+/delete-node/ &seninf_csi_port_3;
+
+/delete-node/ &sensor0;
+/delete-node/ &sensor1;
+/delete-node/ &sensor2;
+/delete-node/ &sensor3;
+/delete-node/ &mtk_camera_eeprom0;
+/delete-node/ &mtk_camera_eeprom1;
+/delete-node/ &mtk_camera_eeprom2;
+/delete-node/ &mtk_camera_eeprom3;
+/delete-node/ &main_camera_lens;
+/delete-node/ &fan53870_pm;
+
+/delete-node/ &camera_pins_cam0_mclk_off;
+/delete-node/ &camera_pins_cam0_mclk_2ma;
+/delete-node/ &camera_pins_cam0_mclk_4ma;
+/delete-node/ &camera_pins_cam0_mclk_6ma;
+/delete-node/ &camera_pins_cam0_mclk_8ma;
+/delete-node/ &camera_pins_cam0_rst_0;
+/delete-node/ &camera_pins_cam0_rst_1;
+/delete-node/ &camera_pins_cam0_avdd_0;
+/delete-node/ &camera_pins_cam0_avdd_1;
+/delete-node/ &camera_pins_cam0_dvdd_0;
+/delete-node/ &camera_pins_cam0_dvdd_1;
+/delete-node/ &camera_pins_cam1_mclk_off;
+/delete-node/ &camera_pins_cam1_mclk_2ma;
+/delete-node/ &camera_pins_cam1_mclk_4ma;
+/delete-node/ &camera_pins_cam1_mclk_6ma;
+/delete-node/ &camera_pins_cam1_mclk_8ma;
+/delete-node/ &camera_pins_cam1_rst_0;
+/delete-node/ &camera_pins_cam1_rst_1;
+/delete-node/ &camera_pins_cam2_mclk_off;
+/delete-node/ &camera_pins_cam2_mclk_2ma;
+/delete-node/ &camera_pins_cam2_mclk_4ma;
+/delete-node/ &camera_pins_cam2_mclk_6ma;
+/delete-node/ &camera_pins_cam2_mclk_8ma;
+/delete-node/ &camera_pins_cam2_rst_0;
+/delete-node/ &camera_pins_cam2_rst_1;
+/delete-node/ &camera_pins_cam2_dovdd_0;
+/delete-node/ &camera_pins_cam2_dovdd_1;
+/delete-node/ &camera_pins_cam3_mclk_off;
+/delete-node/ &camera_pins_cam3_mclk_2ma;
+/delete-node/ &camera_pins_cam3_mclk_4ma;
+/delete-node/ &camera_pins_cam3_mclk_6ma;
+/delete-node/ &camera_pins_cam3_mclk_8ma;
+/delete-node/ &camera_pins_cam3_rst_0;
+/delete-node/ &camera_pins_cam3_rst_1;
+/delete-node/ &camera_pins_default;
+/delete-node/ &ktd2687_pins_hwen_high;
+/delete-node/ &ktd2687_pins_hwen_low;

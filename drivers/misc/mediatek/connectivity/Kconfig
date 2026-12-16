@@ -5,6 +5,13 @@ help
   Enable the downstream MediaTek connectivity stack for MT6895
   (CONNAC2X2 SOC7_0) on the xaga mainline port.
 
+config MTK_COMBO_USERSPACE_INIT
+	bool "Start built-in Rubens connectivity after the vendor firmware is mounted"
+	depends on MTK_COMBO && XIAOMI_RUBENS
+	help
+	  Register the control device at boot. Userspace starts the hardware via
+	  CONNINFRA_IOCTL_DO_MODULE_INIT once the firmware filesystem is available.
+
 config MTK_COMBO_CHIP_CONSYS_6895
 bool "MT6895 Consys support"
 depends on MTK_COMBO

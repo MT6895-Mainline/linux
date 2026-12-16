@@ -4815,8 +4815,11 @@ void mtk_crtc_start_trig_loop(struct drm_crtc *crtc)
 	mtk_crtc->trig_loop_cmdq_handle = cmdq_pkt_create(
 		mtk_crtc->gce_obj.client[CLIENT_TRIG_LOOP]);
 	cmdq_handle = mtk_crtc->trig_loop_cmdq_handle;
-	if (priv->data->mmsys_id == MMSYS_MT6879) {
-		//workaround for gce can't wait dsi te event done
+	if (priv->data->mmsys_id == MMSYS_MT6879 ||
+	    (priv->data->mmsys_id == MMSYS_MT6895 &&
+	     mtk_crtc_is_frame_trigger_mode(crtc) &&
+	     of_machine_is_compatible("xiaomi,rubens"))) {
+		/* Route the panel TE event to GCE. */
 		cmdq_set_outpin_event(mtk_crtc->gce_obj.client[CLIENT_TRIG_LOOP],
 				true);
 	}
@@ -5902,6 +5905,24 @@ void mtk_crtc_stop_ddp(struct mtk_drm_crtc *mtk_crtc,
 	}
 }
 
+static void mtk_crtc_flush_stop(struct mtk_drm_crtc *mtk_crtc,
+				struct cmdq_pkt *handle)
+{
+	struct mtk_ddp_comp *output;
+
+	/*
+	 * The component stop callbacks only build the packet. A panel that
+	 * supplies TE must stay awake until the queued EOF wait has completed.
+	 */
+	if (cmdq_pkt_flush(handle))
+		return;
+
+	output = mtk_ddp_comp_request_output(mtk_crtc);
+	if (output && !output->blank_mode &&
+	    mtk_ddp_comp_get_type(output->id) == MTK_DSI)
+		mtk_dsi_finish_blank(output);
+}
+
 /* Stop trig loop and stop all modules in this CRTC */
 void mtk_crtc_stop(struct mtk_drm_crtc *mtk_crtc, bool need_wait)
 {
@@ -5981,7 +6002,7 @@ skip:
 		mml_drm_racing_stop_sync(mml_ctx, cmdq_handle);
 	}
 
-	cmdq_pkt_flush(cmdq_handle);
+	mtk_crtc_flush_stop(mtk_crtc, cmdq_handle);
 	if (cmdq_handle != NULL)
 		cmdq_pkt_destroy(cmdq_handle);
 	else
@@ -6629,6 +6650,8 @@ void mtk_crtc_first_enable_ddp_config(struct mtk_drm_crtc *mtk_crtc)
 	}
 	cmdq_pkt_flush(cmdq_handle);
 	cmdq_pkt_destroy(cmdq_handle);
+	mtk_crtc->boot_layer_pending = !drm_crtc_index(crtc) &&
+		of_machine_is_compatible("xiaomi,rubens");
 
 	pr_err("XAGA-STAGE first_enable_ddp_config DONE (first_cfg flushed)\n");
 	xaga_dump_disp("after_first_config");
@@ -8093,6 +8116,22 @@ void mtk_drm_crtc_plane_update(struct drm_crtc *crtc, struct drm_plane *plane,
 
 			mtk_ddp_comp_layer_config(comp, plane_index, plane_state,
 						  cmdq_handle);
+		}
+		/* LK's console remains on OVL1_2L until a DRM primary frame
+		 * takes over on OVL0. Retire it in the same packet so blanking
+		 * the primary later cannot expose the old scanout.
+		 */
+		if (mtk_crtc->boot_layer_pending && plane->type == DRM_PLANE_TYPE_PRIMARY &&
+		    plane_state->comp_state.comp_id == DDP_COMPONENT_OVL0) {
+			struct mtk_ddp_comp *boot_comp = mtk_crtc_get_comp(crtc, 0, 0);
+
+			if (boot_comp && boot_comp->id == DDP_COMPONENT_OVL1_2L) {
+				mtk_ddp_comp_layer_off(boot_comp, 0, LYE_NORMAL, cmdq_handle);
+				if (mtk_crtc->is_dual_pipe)
+					mtk_ddp_comp_layer_off(priv->ddp_comp[DDP_COMPONENT_OVL3_2L],
+							       0, LYE_NORMAL, cmdq_handle);
+				mtk_crtc->boot_layer_pending = false;
+			}
 		}
 #ifndef DRM_CMDQ_DISABLE
 		mtk_wb_atomic_commit(mtk_crtc, v, h, state->cmdq_handle);
@@ -12449,7 +12488,7 @@ skip:
 	/* 2. stop all modules in this CRTC */
 	mtk_crtc_stop_ddp(mtk_crtc, cmdq_handle);
 
-	cmdq_pkt_flush(cmdq_handle);
+	mtk_crtc_flush_stop(mtk_crtc, cmdq_handle);
 	cmdq_pkt_destroy(cmdq_handle);
 
 	/* 3. stop trig loop  */

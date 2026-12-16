@@ -369,6 +369,9 @@ struct btmtk_btif_dev {
 	struct bt_dump_queue	dump_queue;
 	/* cif info */
 	struct platform_device	*pdev;
+	struct delayed_work	hci_register_work;
+	unsigned int		addr_retries;
+	bool			hci_registered;
 
 	/* coredump handle */
 	void 			*coredump_handle;

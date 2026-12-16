@@ -138,39 +138,6 @@ int btif_dump_array(const char *string, const char *p_buf, int len)
 }
 
 #if NEW_TX_HANDLING_SUPPORT
-static int _btif_tx_fifo_init(struct _MTK_BTIF_INFO_STR_ *p_btif_info)
-{
-	int i_ret = -1;
-
-	spin_lock_init(&(p_btif_info->tx_fifo_spinlock));
-
-	if (p_btif_info->p_tx_fifo == NULL) {
-		p_btif_info->p_tx_fifo = kzalloc(sizeof(struct kfifo),
-						 GFP_ATOMIC);
-		if (p_btif_info->p_tx_fifo == NULL) {
-			i_ret = -ENOMEM;
-			BTIF_ERR_FUNC("kzalloc for p_btif->p_tx_fifo failed\n");
-			goto ret;
-		}
-
-		i_ret = kfifo_alloc(p_btif_info->p_tx_fifo,
-				    BTIF_HAL_TX_FIFO_SIZE, GFP_ATOMIC);
-		if (i_ret != 0) {
-			BTIF_ERR_FUNC("kfifo_alloc failed, errno(%d)\n", i_ret);
-			i_ret = -ENOMEM;
-			goto ret;
-		}
-		i_ret = 0;
-	} else {
-		BTIF_WARN_FUNC
-		    ("p_tx_fifo is already init p_btif_info->p_tx_fifo(0x%p)\n",
-		     p_btif_info->p_tx_fifo);
-		i_ret = 0;
-	}
-ret:
-	return i_ret;
-}
-
 static int _get_btif_tx_fifo_room(struct _MTK_BTIF_INFO_STR_ *p_btif_info)
 {
 	int i_ret = 0;
@@ -198,139 +165,25 @@ static int _btif_tx_fifo_reset(struct _MTK_BTIF_INFO_STR_ *p_btif_info)
 
 #endif
 
-#ifdef CONFIG_OF
-static void _btif_set_default_setting(void)
-{
-	struct device_node *node = NULL;
-	unsigned int phy_base;
-
-	if (!g_btif[0].private_data) {
-		BTIF_INFO_FUNC("g_btif[0].private_data is NULL");
-		return;
-	}
-
-	node = ((struct device *)(g_btif[0].private_data))->of_node;
-	if (node) {
-		mtk_btif_info.p_irq->irq_id = irq_of_parse_and_map(node, 0);
-		/*fixme, be compitable arch 64bits*/
-		mtk_btif_info.base = (unsigned long)of_iomap(node, 0);
-		BTIF_INFO_FUNC("get btif irq(%d),register base(0x%lx)\n",
-			mtk_btif_info.p_irq->irq_id, mtk_btif_info.base);
-
-		/* get the IRQ flags */
-		mtk_btif_info.p_irq->irq_flags = irq_get_trigger_type(mtk_btif_info.p_irq->irq_id);
-		BTIF_INFO_FUNC("get interrupt flag(0x%x)\n",
-				mtk_btif_info.p_irq->irq_flags);
-	} else {
-		BTIF_ERR_FUNC("get btif device node fail\n");
-	}
-
-	if (of_property_read_u32_index(node, "reg", 1, &phy_base))
-		BTIF_ERR_FUNC("get register phy base from DTS fail\n");
-	else
-		BTIF_INFO_FUNC("get register phy base(0x%x)\n",
-				(unsigned int)phy_base);
-}
-#endif
-
-/*****************************************************************************
- * FUNCTION
- *  hal_btif_info_get
- * DESCRIPTION
- *  get btif's information included base address , irq related information
- * PARAMETERS
- * RETURNS
- *  BTIF's information
- *****************************************************************************/
 struct _MTK_BTIF_INFO_STR_ *hal_btif_info_get(void)
 {
-#if NEW_TX_HANDLING_SUPPORT
-	int i_ret = 0;
-/*tx fifo and fifo lock init*/
-	i_ret = _btif_tx_fifo_init(&mtk_btif_info);
-	if (i_ret == 0)
-		BTIF_INFO_FUNC("_btif_tx_fifo_init succeed\n");
-	else
-		BTIF_ERR_FUNC("_btif_tx_fifo_init failed, i_ret:%d\n", i_ret);
-
-#endif
-
-#ifdef CONFIG_OF
-	_btif_set_default_setting();
-#endif
-
 	spin_lock_init(&g_clk_cg_spinlock);
-
+	spin_lock_init(&mtk_btif_info.tx_fifo_spinlock);
 	return &mtk_btif_info;
 }
-/*****************************************************************************
- * FUNCTION
- *  hal_btif_clk_get_and_prepare
- * DESCRIPTION
- *  get clock from device tree and prepare for enable/disable control
- * PARAMETERS
- *  pdev  device pointer
- * RETURNS
- *  0 means success, negative means fail
- *****************************************************************************/
+
 #if !defined(CONFIG_MTK_CLKMGR)
 int hal_btif_clk_get_and_prepare(struct platform_device *pdev)
 {
-		int i_ret = -1;
+	clk_btif = devm_clk_get_prepared(&pdev->dev, "btifc");
+	if (IS_ERR(clk_btif))
+		return PTR_ERR(clk_btif);
 
-		clk_btif = devm_clk_get(&pdev->dev, "btifc");
-		if (IS_ERR(clk_btif)) {
-			BTIF_ERR_FUNC("[CCF]cannot get clk_btif clock.\n");
-			return PTR_ERR(clk_btif);
-		}
-		BTIF_ERR_FUNC("[CCF]clk_btif=%p\n", clk_btif);
-		clk_btif_apdma = devm_clk_get(&pdev->dev, "apdmac");
-		if (IS_ERR(clk_btif_apdma)) {
-			BTIF_ERR_FUNC("[CCF]can't get clk_btif_apdma clock.\n");
-			return PTR_ERR(clk_btif_apdma);
-		}
-		BTIF_ERR_FUNC("[CCF]clk_btif_apdma=%p\n", clk_btif_apdma);
-
-		i_ret = clk_prepare(clk_btif);
-		if (i_ret != 0) {
-			BTIF_ERR_FUNC("clk_prepare failed! ret:%d\n", i_ret);
-			return i_ret;
-		}
-
-		i_ret = clk_prepare(clk_btif_apdma);
-		if (i_ret != 0) {
-			BTIF_ERR_FUNC("clk_prepare failed! ret:%d\n", i_ret);
-			return i_ret;
-		}
-		return i_ret;
-}
-/*****************************************************************************
- * FUNCTION
- *  hal_btif_clk_unprepare
- * DESCRIPTION
- *  unprepare btif clock and apdma clock
- * PARAMETERS
- *  none
- * RETURNS
- *  0 means success, negative means fail
- *****************************************************************************/
-int hal_btif_clk_unprepare(void)
-{
-	clk_unprepare(clk_btif);
-	clk_unprepare(clk_btif_apdma);
-	return 0;
+	clk_btif_apdma = devm_clk_get_prepared(&pdev->dev, "apdmac");
+	return PTR_ERR_OR_ZERO(clk_btif_apdma);
 }
 #endif
-/*****************************************************************************
- * FUNCTION
- *  hal_btif_clk_ctrl
- * DESCRIPTION
- *  control clock output enable/disable of BTIF module
- * PARAMETERS
- *  p_base   [IN]        BTIF module's base address
- * RETURNS
- *  0 means success, negative means fail
- *****************************************************************************/
+
 int hal_btif_clk_ctrl(struct _MTK_BTIF_INFO_STR_ *p_btif,
 		      enum _ENUM_CLOCK_CTRL_ flag)
 {

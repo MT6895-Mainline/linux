@@ -143,93 +143,11 @@ static int hal_dma_receive_data(struct _MTK_DMA_INFO_STR_ *p_dma_info,
 /***********************************Function***********************************/
 #endif
 
-#ifdef CONFIG_OF
-static void hal_dma_set_default_setting(enum _ENUM_DMA_DIR_ dma_dir)
-{
-	struct device_node *node = NULL;
-	unsigned int phy_base;
-
-	if (!g_btif[0].private_data) {
-		BTIF_INFO_FUNC("g_btif[0].private_data is NULL");
-		return;
-	}
-
-	if (dma_dir == DMA_DIR_RX) {
-		node = ((struct device *)(g_btif[0].private_data))->of_node;
-		if (node) {
-			mtk_btif_rx_dma.p_irq->irq_id =
-					irq_of_parse_and_map(node, 2);
-			/*fixme, be compitable arch 64bits*/
-			mtk_btif_rx_dma.base = (unsigned long)of_iomap(node, 2);
-			BTIF_INFO_FUNC("rx_dma irq(%d),register base(0x%lx)\n",
-					mtk_btif_rx_dma.p_irq->irq_id,
-					mtk_btif_rx_dma.base);
-
-			/* get the IRQ flags */
-			mtk_btif_rx_dma.p_irq->irq_flags =
-					irq_get_trigger_type(mtk_btif_rx_dma.p_irq->irq_id);
-			BTIF_INFO_FUNC("get interrupt flag(0x%x)\n",
-				mtk_btif_rx_dma.p_irq->irq_flags);
-		} else {
-			BTIF_ERR_FUNC("get rx_dma device node fail\n");
-		}
-		if (of_property_read_u32_index(node, "reg", 9, &phy_base)) {
-			BTIF_ERR_FUNC("get phy base fail,dma_dir(%d)\n",
-					dma_dir);
-		} else {
-			BTIF_INFO_FUNC("get phy base dma_dir(%d)(0x%x)\n",
-					dma_dir, (unsigned int)phy_base);
-		}
-	} else if (dma_dir == DMA_DIR_TX) {
-		node = ((struct device *)(g_btif[0].private_data))->of_node;
-		if (node) {
-			mtk_btif_tx_dma.p_irq->irq_id =
-					irq_of_parse_and_map(node, 1);
-			/*fixme, be compitable arch 64bits*/
-			mtk_btif_tx_dma.base = (unsigned long)of_iomap(node, 1);
-			BTIF_INFO_FUNC("tx_dma irq(%d),register base(0x%lx)\n",
-					mtk_btif_tx_dma.p_irq->irq_id,
-					mtk_btif_tx_dma.base);
-
-			/* get the IRQ flags */
-			mtk_btif_tx_dma.p_irq->irq_flags =
-					irq_get_trigger_type(mtk_btif_tx_dma.p_irq->irq_id);
-			BTIF_INFO_FUNC("get interrupt flag(0x%x)\n",
-				mtk_btif_tx_dma.p_irq->irq_flags);
-		} else {
-			BTIF_ERR_FUNC("get tx_dma device node fail\n");
-		}
-
-		if (of_property_read_u32_index(node, "reg", 5, &phy_base)) {
-			BTIF_ERR_FUNC("get phy base fail,dma_dir(%d)\n",
-				dma_dir);
-		} else {
-			BTIF_INFO_FUNC("get phy base dma_dir(%d)(0x%x)\n",
-					dma_dir, (unsigned int)phy_base);
-		}
-	}
-
-}
-#endif
-
-/*****************************************************************************
- * FUNCTION
- *  hal_tx_dma_info_get
- * DESCRIPTION
- *  get btif tx dma channel's information
- * PARAMETERS
- *  dma_dir        [IN]         DMA's direction
- * RETURNS
- *  pointer to btif dma's information structure
- *****************************************************************************/
 struct _MTK_DMA_INFO_STR_ *hal_btif_dma_info_get(enum _ENUM_DMA_DIR_ dma_dir)
 {
 	struct _MTK_DMA_INFO_STR_ *p_dma_info = NULL;
 
 	BTIF_TRC_FUNC();
-#ifdef CONFIG_OF
-	hal_dma_set_default_setting(dma_dir);
-#endif
 	if (dma_dir == DMA_DIR_RX)
 		/*Rx DMA*/
 		p_dma_info = &mtk_btif_rx_dma;

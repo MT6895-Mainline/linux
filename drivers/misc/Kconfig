@@ -603,6 +603,14 @@ config XAGA_MARKER_WRITER
 	  Only the xaga defconfig fragment enables this; leave it off for
 	  other devices.
 
+config RUBENS_EARLYLOG
+	bool "rubens independent early DRAM log ring"
+	depends on XIAOMI_RUBENS
+	depends on PRINTK
+	help
+	  Keep a two-slot early printk ring in a dedicated reserved DRAM area.
+	  This does not depend on USB, pstore or the bootloader log contract.
+
 config XAGA_PLATFORM_PROFILE
 	bool "xaga fake ACPI platform_profile bridge (PPD)"
 	depends on ARM64

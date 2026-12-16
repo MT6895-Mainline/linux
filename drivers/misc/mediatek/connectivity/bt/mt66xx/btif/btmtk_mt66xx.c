@@ -1565,6 +1565,15 @@ int32_t btmtk_intcmd_send_connfem_cmd(void)
 	return p_inter_cmd->result;
 }
 
+/* The BTIF command-complete filter only signals a registered callback. */
+static int btmtk_radio_complete(u8 *evt, int len)
+{
+	if (len < 6 || evt[5] != HCI_EVT_CC_STATUS_SUCCESS)
+		BTMTK_WARN("Set radio parameters failed");
+
+	return 0;
+}
+
 /* btmtk_set_power_on
  *
  *    BT On flow including all steps exclude BT func on commaond
@@ -1776,6 +1785,22 @@ int32_t btmtk_set_power_on(struct hci_dev *hdev, u_int8_t for_precal)
 	/* Set utc_sync & blank_state cmd */
 	btmtk_intcmd_wmt_utc_sync();
 	btmtk_intcmd_wmt_blank_status(hdev, cif_dev->blank_state);
+
+	/* These radio defaults belong to the Rubens antenna configuration. */
+	if (!for_precal && of_machine_is_compatible("xiaomi,rubens")) {
+		uint8_t cmd_radio[12] = {
+			0x01, 0x79, 0xFC, 0x08,
+			0x08, 0x00, 0x00, 0x00, 0x06, 0x09, 0x00, 0x00
+		};
+
+		btmtk_btif_internal_trx(cmd_radio, sizeof(cmd_radio),
+					btmtk_radio_complete, FALSE, TRUE);
+		if (!btmtk_inttrx_DynamicAdjustTxPower(HCI_CMD_DY_ADJ_PWR_QUERY, 0, NULL, TRUE) &&
+		    cif_dev->dy_pwr.dy_max_dbm > cif_dev->dy_pwr.dy_min_dbm)
+			btmtk_inttrx_DynamicAdjustTxPower(HCI_CMD_DY_ADJ_PWR_SET,
+							  cif_dev->dy_pwr.dy_max_dbm,
+							  NULL, TRUE);
+	}
 
 	/* Set bt to sleep mode */
 	btmtk_set_sleep(hdev, TRUE);

@@ -4,6 +4,7 @@
  */
 
 
+#include <linux/firmware.h>
 #include <linux/kthread.h>
 #include <linux/of_irq.h>
 #include <linux/of_address.h>
@@ -1452,6 +1453,41 @@ int btmtk_btif_internal_trx (uint8_t *buf, uint32_t count,
 	return 0;
 }
 
+/*
+ * This MT6895 firmware advertises codec queries that return status 0x11
+ * and a sync train command that returns 0x01. Keep the working v1 codec
+ * query and let the HCI core use the remaining reported capabilities.
+ */
+static void btmtk_fixup_capabilities(struct hci_dev *hdev, struct sk_buff *skb)
+{
+	struct hci_ev_cmd_complete *cc;
+	unsigned int hdr = HCI_EVENT_HDR_SIZE + sizeof(*cc);
+
+	if (hdev->manufacturer != 70 || hdev->hci_rev != 0x2118 ||
+	    hdev->lmp_subver != 0x2312 || skb_headlen(skb) < hdr ||
+	    hci_event_hdr(skb)->evt != HCI_EV_CMD_COMPLETE)
+		return;
+
+	cc = (void *)(skb->data + HCI_EVENT_HDR_SIZE);
+	switch (le16_to_cpu(cc->opcode)) {
+	case HCI_OP_READ_LOCAL_COMMANDS: {
+		struct hci_rp_read_local_commands *rp = (void *)(cc + 1);
+
+		if (skb_headlen(skb) >= hdr + sizeof(*rp) && !rp->status)
+			rp->commands[45] &= ~(BIT(2) | BIT(3));
+		break;
+	}
+	case HCI_OP_READ_LOCAL_EXT_FEATURES: {
+		struct hci_rp_read_local_ext_features *rp = (void *)(cc + 1);
+
+		if (skb_headlen(skb) >= hdr + sizeof(*rp) && !rp->status &&
+		    rp->page == 2)
+			rp->features[0] &= ~LMP_SYNC_TRAIN;
+		break;
+	}
+	}
+}
+
 int btmtk_btif_event_filter(struct btmtk_dev *bdev, struct sk_buff *skb)
 {
 	struct btmtk_btif_dev *cif_dev = (struct btmtk_btif_dev *)g_sbdev->cif_dev;
@@ -1460,6 +1496,9 @@ int btmtk_btif_event_filter(struct btmtk_dev *bdev, struct sk_buff *skb)
 	if (cif_dev->cmd_timeout_check == TRUE)
 		btmtk_check_event_timeout(skb);
 #endif
+
+	if (test_bit(HCI_INIT, &bdev->hdev->flags))
+		btmtk_fixup_capabilities(bdev->hdev, skb);
 
 	/* When someone waits for the WMT event, the skb is being cloned
 	 * and being processed the events from there then.
@@ -1520,6 +1559,69 @@ int btmtk_cif_send_calibration(struct btmtk_dev *bdev)
 	return btmtk_intcmd_wmt_calibration(bdev->hdev);
 }
 
+#if (USE_DEVICE_NODE == 0)
+#define BT_ADDR_FIRMWARE	"mediatek/mt6895/BT_Addr"
+#define BT_ADDR_RETRY_MS	250
+#define BT_ADDR_MAX_RETRIES	480
+
+static int btmtk_btif_setup(struct hci_dev *hdev)
+{
+	struct btmtk_dev *bdev = hci_get_drvdata(hdev);
+	int ret;
+
+	/* BTIF loses the address at power-off. Restore it before Read BD_ADDR. */
+	ret = __hci_cmd_sync_status(hdev, 0xfc1a, sizeof(bdev->bdaddr),
+				    bdev->bdaddr, HCI_INIT_TIMEOUT);
+	return ret > 0 ? -bt_to_errno(ret) : ret;
+}
+
+static void btmtk_btif_register_hci(struct work_struct *work)
+{
+	struct btmtk_btif_dev *cif_dev =
+		container_of(to_delayed_work(work), struct btmtk_btif_dev,
+			     hci_register_work);
+	struct device *dev = &cif_dev->pdev->dev;
+	const struct firmware *fw;
+	int ret;
+
+	/*
+	 * The built-in driver can probe before initramfs finishes writing
+	 * BT_Addr. A file still open for writing returns -ETXTBSY.
+	 * Registering HCI queues power-on, so wait here without blocking
+	 * initcalls or exposing an adapter with a temporary address.
+	 */
+	ret = request_firmware_direct(&fw, BT_ADDR_FIRMWARE, dev);
+	if ((ret == -ENOENT || ret == -ETXTBSY) &&
+	    cif_dev->addr_retries < BT_ADDR_MAX_RETRIES) {
+		cif_dev->addr_retries++;
+		schedule_delayed_work(&cif_dev->hci_register_work,
+				      msecs_to_jiffies(BT_ADDR_RETRY_MS));
+		return;
+	}
+	if (ret) {
+		dev_err(dev, "Cannot load %s: %d\n", BT_ADDR_FIRMWARE, ret);
+		return;
+	}
+
+	if (fw->size < sizeof(g_sbdev->bdaddr) ||
+	    !memchr_inv(fw->data, 0, sizeof(g_sbdev->bdaddr)) ||
+	    !memchr_inv(fw->data, 0xff, sizeof(g_sbdev->bdaddr))) {
+		dev_err(dev, "Invalid Bluetooth address in %s\n", BT_ADDR_FIRMWARE);
+		release_firmware(fw);
+		return;
+	}
+	memcpy(g_sbdev->bdaddr, fw->data, sizeof(g_sbdev->bdaddr));
+	release_firmware(fw);
+
+	ret = btmtk_register_hci_device(g_sbdev);
+	if (ret < 0) {
+		dev_err(dev, "HCI registration failed: %d\n", ret);
+		return;
+	}
+	cif_dev->hci_registered = true;
+}
+#endif
+
 /* btmtk_cif_probe
  *
  *     Probe function of BT driver with BTIF HAL, initialize variable after
@@ -1534,6 +1636,7 @@ int btmtk_cif_send_calibration(struct btmtk_dev *bdev)
 static int btmtk_cif_probe(struct platform_device *pdev)
 {
 	struct btmtk_btif_dev *cif_dev = NULL;
+	int ret;
 
 	/* 1. allocate global context data */
 	g_sbdev->cif_dev = &g_btif_dev;
@@ -1541,15 +1644,20 @@ static int btmtk_cif_probe(struct platform_device *pdev)
 	cif_dev->pdev = pdev;
 	g_sbdev->chip_id = 0x6631;
 	if (bt_reg_init()) {
-		BTMTK_ERR("%s: Error allocating memory remap");
+		BTMTK_ERR("%s: Error allocating memory remap", __func__);
 		return -1;
 	}
 
 	/* 2. Init HCI device */
-	btmtk_allocate_hci_device(g_sbdev, HCI_UART);
+	ret = btmtk_allocate_hci_device(g_sbdev, HCI_UART);
+	if (ret) {
+		bt_reg_deinit();
+		return ret;
+	}
 #if (USE_DEVICE_NODE == 0)
 	SET_HCIDEV_DEV(g_sbdev->hdev, BTMTK_GET_DEV(cif_dev));
-	btmtk_register_hci_device(g_sbdev);
+	g_sbdev->hdev->setup = btmtk_btif_setup;
+	hci_set_quirk(g_sbdev->hdev, HCI_QUIRK_NON_PERSISTENT_SETUP);
 #endif
 
 	/* 3. Init power manager */
@@ -1605,6 +1713,13 @@ static int btmtk_cif_probe(struct platform_device *pdev)
 	/* Set ICB cif state */
 	btmtk_set_chip_state((void *)g_sbdev, BTMTK_STATE_WORKING);
 
+#if (USE_DEVICE_NODE == 0)
+	cif_dev->addr_retries = 0;
+	cif_dev->hci_registered = false;
+	INIT_DELAYED_WORK(&cif_dev->hci_register_work, btmtk_btif_register_hci);
+	schedule_delayed_work(&cif_dev->hci_register_work, 0);
+#endif
+
 	BTMTK_INFO("%s: Done", __func__);
 	return 0;
 }
@@ -1622,8 +1737,16 @@ static int btmtk_cif_probe(struct platform_device *pdev)
  */
 static void btmtk_cif_remove(struct platform_device *pdev)
 {
-	struct btmtk_btif_dev *cif_dev = (struct btmtk_btif_dev *)g_sbdev->cif_dev;
+	struct btmtk_btif_dev *cif_dev = g_sbdev->cif_dev;
 
+#if (USE_DEVICE_NODE == 0)
+	cancel_delayed_work_sync(&cif_dev->hci_register_work);
+	if (cif_dev->hci_registered)
+		btmtk_deregister_hci_device(g_sbdev);
+#endif
+
+	if (bt_pwrctrl_support())
+		conn_pwr_register_event_cb(CONN_PWR_DRV_BT, NULL);
 	conninfra_sub_drv_ops_unregister(CONNDRV_TYPE_BT);
 
 	bt_dev_dbg_deinit();
@@ -1640,12 +1763,11 @@ static void btmtk_cif_remove(struct platform_device *pdev)
 	bt_psm_deinit(&cif_dev->psm);
 
 #if (USE_DEVICE_NODE == 0)
-	btmtk_deregister_hci_device(g_sbdev);
 	btmtk_free_hci_device(g_sbdev, HCI_UART);
 #endif
 
 #if SUPPORT_COREDUMP
-	if (!cif_dev->coredump_handle)
+	if (cif_dev->coredump_handle)
 		connsys_coredump_deinit(cif_dev->coredump_handle);
 #endif
 

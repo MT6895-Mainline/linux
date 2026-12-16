@@ -1586,13 +1586,14 @@ dai_link->codecs->of_node = headset_codec_node;
 	}
 
 	/*
-	 * 7.2 ASoC defers internally and returns 0 even when not all
-	 * components are available yet.  Keep the machine driver's probe
-	 * deferred in that case, like older kernels did with -EPROBE_DEFER,
-	 * so the card is not put on the unbind list before the AFE and codecs
-	 * have finished probing.
+	 * ASoC 7.2 puts the card on the internal unbind list when a component
+	 * is not ready yet and retries the bind from snd_soc_add_component().
+	 * On Rubens, returning -EPROBE_DEFER here would re-run this probe (and hence
+	 * snd_soc_bind_card) on top of that retry machinery, which kept the
+	 * card from ever being instantiated.
 	 */
-	if (!snd_soc_card_is_instantiated(card)) {
+	if (!of_machine_is_compatible("xiaomi,rubens") &&
+	    !snd_soc_card_is_instantiated(card)) {
 		dev_info(&pdev->dev,
 			 "%s: card not instantiated yet, deferring probe\n",
 			 __func__);
@@ -1615,6 +1616,7 @@ static const struct of_device_id mt6895_mt6368_dt_match[] = {
 	{.compatible = "mediatek,mt6895-mt6368-sound",},
 	{}
 };
+MODULE_DEVICE_TABLE(of, mt6895_mt6368_dt_match);
 #endif
 
 static const struct dev_pm_ops mt6895_mt6368_pm_ops = {

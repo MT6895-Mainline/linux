@@ -39,17 +39,6 @@ struct _MTK_BTIF_INFO_STR_ *hal_btif_info_get(void);
  *  0 means success, negative means fail
  *****************************************************************************/
 int hal_btif_clk_get_and_prepare(struct platform_device *pdev);
-/*****************************************************************************
- * FUNCTION
- *  hal_btif_clk_unprepare
- * DESCRIPTION
- *  unprepare btif clock and apdma clock
- * PARAMETERS
- *  none
- * RETURNS
- *  0 means success, negative means fail
- *****************************************************************************/
-int hal_btif_clk_unprepare(void);
 #endif
 /*****************************************************************************
  * FUNCTION

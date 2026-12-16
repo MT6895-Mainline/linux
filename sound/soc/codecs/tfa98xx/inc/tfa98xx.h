@@ -136,6 +136,7 @@ struct tfa98xx {
 	int dsp_init;
 	int dsp_fw_state;
 	int sysclk;
+	bool dynamic_tdm;
 	int rst_gpio;
 	u16 rev;
 	int audio_mode;
