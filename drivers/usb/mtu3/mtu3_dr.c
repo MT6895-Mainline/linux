@@ -461,8 +461,7 @@ int ssusb_otg_switch_init(struct ssusb_mtk *ssusb)
 	INIT_WORK(&otg_sx->dr_work, ssusb_mode_sw_work);
 	mutex_init(&otg_sx->role_lock);
 	otg_sx->sw_vbus_detect = otg_sx->role_sw_used &&
-		(of_machine_is_compatible("xiaomi,xaga") ||
-		 device_property_read_bool(ssusb->dev, "mediatek,force-vbus"));
+		device_property_read_bool(ssusb->dev, "mediatek,force-vbus");
 
 	if (otg_sx->manual_drd_enabled)
 		ssusb_dr_debugfs_init(ssusb);

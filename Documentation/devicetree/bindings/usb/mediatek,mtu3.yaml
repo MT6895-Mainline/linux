@@ -139,6 +139,13 @@ properties:
     description: Support role switch.
     type: boolean
 
+  mediatek,force-vbus:
+    type: boolean
+    description:
+      The controller lacks a direct VBUS sense input. Use the external
+      role switch to assert VBUS valid in device mode and clear it on
+      disconnect or a switch to host mode.
+
   role-switch-default-mode:
     enum: [host, peripheral]
     default: host
@@ -229,6 +236,7 @@ patternProperties:
 dependencies:
   connector: [ usb-role-switch ]
   port: [ usb-role-switch ]
+  mediatek,force-vbus: [ usb-role-switch ]
   role-switch-default-mode: [ usb-role-switch ]
   wakeup-source: [ 'mediatek,syscon-wakeup' ]
 

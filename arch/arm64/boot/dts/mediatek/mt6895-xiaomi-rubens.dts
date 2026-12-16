@@ -23,7 +23,6 @@
 
 #include "mt6895-xiaomi-xaga.dts"
 #include "mt6895-rubens-camera.dtsi"
-#include <dt-bindings/interrupt-controller/irq.h>
 
 / {
 	model = "Xiaomi Redmi K50";
@@ -292,19 +291,6 @@
 	};
 };
 
-&watchdog {
-	compatible = "mediatek,mt6895-wdt", "mediatek,mt6589-wdt",
-		     "syscon", "simple-mfd";
-
-	/* Stock LK reads the boot mode from the low four bits of NONRST_REG2. */
-	reboot-mode {
-		compatible = "syscon-reboot-mode";
-		offset = <0x24>;
-		mask = <0xf>;
-		mode-bootloader = <3>;
-	};
-};
-
 &dsi0 {
 	status = "okay";
 	/delete-node/ panel@1;
@@ -437,10 +423,8 @@
 	};
 };
 
-/* The MT6375 reports USB attachment through the inherited TCPM role switch. */
 &ssusb {
 	compatible = "mediatek,mtu3", "mediatek,mt6895-mtu3";
-	mediatek,force-vbus;
 	wakeup-source;
 	mediatek,syscon-wakeup = <&pericfg_ao 0x200 0x67>;
 	/* The PHY 3.3V rail is the real MT6368 VUSB, not the fixed stub. */
@@ -454,15 +438,9 @@
 /* Live Rubens GPUEB shared window (mblock-39-me_GPUEB_SHARED). */
 &gpueb {
 	gpueb_mem_addr = <0x0 0x7c300000>;
-	gpueb_mem_size = <0x0 0x200000>;
 };
 
-/* Panel rails: VRF18_AIF 1.8V (VDDI) and VIBR 3.0V (VCI on the vendor tree). */
-&mt6368_vrf18_aif {
-	regulator-min-microvolt = <1800000>;
-	regulator-max-microvolt = <1800000>;
-};
-
+/* The L11A panel uses VIBR for its 3.0 V VCI rail. */
 &mt6368_vibr {
 	regulator-min-microvolt = <3000000>;
 	regulator-max-microvolt = <3000000>;
