@@ -3,12 +3,10 @@
  * MT6895 pericfg_ao bus clock gates (minimal).
  *
  * The stock clk-mt6895-peri.c registers the full pericfg gate set against
- * topckgen parents that this port's clock tree does not carry. Only the
- * BTIF path needs gates from this block today.
+ * topckgen parents. This provider covers the BTIF and PWM paths.
  *
- * Implemented with plain clk_hw_register_gate() over a direct ioremap of
- * the pericfg_ao block instead of the regmap-gate helpers: the regmap path
- * depends on syscon provider ordering that made probe fail with -ENOMEM on
+ * The gates and muxes use a direct ioremap of the pericfg_ao block. The
+ * regmap path depends on syscon provider ordering that made probe fail on
  * this kernel, and a dead BTIF clock hangs the whole AP bus when the BT
  * stack touches its FIFOs.
  *
@@ -23,7 +21,8 @@
 #include <linux/platform_device.h>
 #include <linux/spinlock.h>
 
-#define PERAO0_BTIF_OFS 0x3c
+#define PERAO_PWM_CLK_SEL 0x20
+#define PERAO0_CG_OFS 0x3c
 #define PERAO0_BTIF_BIT 14
 #define PERAO1_DMA_BCLK_OFS 0x40
 #define PERAO1_DMA_BCLK_BIT 5
@@ -44,6 +43,71 @@ unsigned int idx = clkspec->args[0];
 if (idx >= d->onedata->num || !d->onedata->hws[idx])
 return ERR_PTR(-ENOENT);
 return d->onedata->hws[idx];
+}
+
+/* The vendor PWM HAL uses 26 MHz (selector 1) for IR transmission. */
+static const struct clk_parent_data pwm_parents[] = {
+	{ .name = "clk32k" }, { .name = "clk26m" }, { .name = "pwm_ck" },
+};
+
+/* Selector 2 is the vendor's unrecommended 78 MHz source. */
+static const u32 pwm_parent_values[] = { 0, 1, 3 };
+
+static const struct {
+	unsigned int id;
+	const char *name;
+	u8 mux_shift;
+	u8 gate_bit;
+} pwm_clks[] = {
+	{ CLK_PERAOP_0_PWM_BCLK,   "peraop_0_pwm_bclk",   12,  9 },
+	{ CLK_PERAOP_0_PWM_FBCLK1, "peraop_0_pwm_fbclk1", 20, 10 },
+	{ CLK_PERAOP_0_PWM_FBCLK2, "peraop_0_pwm_fbclk2", 18, 11 },
+	{ CLK_PERAOP_0_PWM_FBCLK3, "peraop_0_pwm_fbclk3", 16, 12 },
+	{ CLK_PERAOP_0_PWM_FBCLK4, "peraop_0_pwm_fbclk4", 14, 13 },
+};
+
+static int peri_ao_register_pwm_clks(struct device *dev, struct peri_ao_clk_data *d)
+{
+	struct clk_hw **hws = d->onedata->hws;
+	struct clk_hw *hw;
+	unsigned int i;
+
+	hw = devm_clk_hw_register_gate(dev, "peraop_0_pwm_hclk", "peri_axi_ck", 0,
+				       d->base + PERAO0_CG_OFS, 8,
+				       CLK_GATE_SET_TO_DISABLE, &peri_ao_lock);
+	if (IS_ERR(hw))
+		return PTR_ERR(hw);
+	hws[CLK_PERAOP_0_PWM_HCLK] = hw;
+
+	for (i = 0; i < ARRAY_SIZE(pwm_clks); i++) {
+		struct clk_mux *mux;
+		struct clk_gate *gate;
+
+		mux = devm_kzalloc(dev, sizeof(*mux), GFP_KERNEL);
+		gate = devm_kzalloc(dev, sizeof(*gate), GFP_KERNEL);
+		if (!mux || !gate)
+			return -ENOMEM;
+
+		mux->reg = d->base + PERAO_PWM_CLK_SEL;
+		mux->mask = 0x3;
+		mux->shift = pwm_clks[i].mux_shift;
+		mux->table = pwm_parent_values;
+		mux->lock = &peri_ao_lock;
+		gate->reg = d->base + PERAO0_CG_OFS;
+		gate->bit_idx = pwm_clks[i].gate_bit;
+		gate->flags = CLK_GATE_SET_TO_DISABLE;
+		gate->lock = &peri_ao_lock;
+
+		hw = devm_clk_hw_register_composite_pdata(dev, pwm_clks[i].name,
+				pwm_parents, ARRAY_SIZE(pwm_parents),
+				&mux->hw, &clk_mux_ops, NULL, NULL,
+				&gate->hw, &clk_gate_ops, 0);
+		if (IS_ERR(hw))
+			return PTR_ERR(hw);
+		hws[pwm_clks[i].id] = hw;
+	}
+
+	return 0;
 }
 
 static int peri_ao_clk_probe(struct platform_device *pdev)
@@ -68,12 +132,12 @@ return -ENOMEM;
 onedata->num = CLK_PERAO_NR_CLK;
 d->onedata = onedata;
 
-onedata->hws[CLK_PERAOP_0_BTIF] =
-devm_clk_hw_register_gate(dev, "peraop_0_btif", "clk26m", 0,
-  d->base + PERAO0_BTIF_OFS,
-  PERAO0_BTIF_BIT, 0, &peri_ao_lock);
-if (IS_ERR(onedata->hws[CLK_PERAOP_0_BTIF]))
-return PTR_ERR(onedata->hws[CLK_PERAOP_0_BTIF]);
+	onedata->hws[CLK_PERAOP_0_BTIF] =
+		devm_clk_hw_register_gate(dev, "peraop_0_btif", "clk26m", 0,
+					  d->base + PERAO0_CG_OFS,
+					  PERAO0_BTIF_BIT, 0, &peri_ao_lock);
+	if (IS_ERR(onedata->hws[CLK_PERAOP_0_BTIF]))
+		return PTR_ERR(onedata->hws[CLK_PERAOP_0_BTIF]);
 
 onedata->hws[CLK_PERAOP_1_DMA_BCLK] =
 devm_clk_hw_register_gate(dev, "peraop_1_dma_bclk", "clk26m",
@@ -83,12 +147,16 @@ devm_clk_hw_register_gate(dev, "peraop_1_dma_bclk", "clk26m",
 if (IS_ERR(onedata->hws[CLK_PERAOP_1_DMA_BCLK]))
 return PTR_ERR(onedata->hws[CLK_PERAOP_1_DMA_BCLK]);
 
+	ret = peri_ao_register_pwm_clks(dev, d);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to register PWM clocks\n");
+
 ret = devm_of_clk_add_hw_provider(dev, peri_ao_of_clk_get_hw, d);
 if (ret)
 return ret;
 
 platform_set_drvdata(pdev, d);
-dev_info(dev, "pericfg_ao BTIF bus gates registered\n");
+dev_info(dev, "pericfg_ao BTIF and PWM clocks registered\n");
 return 0;
 }
 
