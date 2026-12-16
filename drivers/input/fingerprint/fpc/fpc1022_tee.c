@@ -272,7 +272,7 @@ static int fpc1022_spi_get(struct fpc1022_data *d)
 /* ------------------------------------------------------------------------- */
 
 /*
- * The 1.8 V sensor rail is shared with other consumers (on xaga it is the
+ * The sensor rail can be shared with other consumers (on xaga it is the
  * PMIC's vibrator rail), so keep our own enable/disable balanced instead of
  * poking the regulator unconditionally.
  */
@@ -309,18 +309,22 @@ static void fpc1022_hw_reset(struct fpc1022_data *d)
 {
 	int ret;
 
-	/* Assert reset, drop the rail, bring it back at 1.8 V, release reset. */
+	/* Assert reset and cycle the supply where the board permits it. */
 	gpiod_set_value_cansleep(d->reset_gpio, 0);
 	usleep_range(FPC1022_RESET_LOW_US, FPC1022_RESET_LOW_US + 100);
 
 	fpc1022_vdd_set(d, false);
 	usleep_range(FPC1022_POWER_LOW_US, FPC1022_POWER_LOW_US + 100);
 
-	ret = regulator_set_voltage(d->vdd, FPC_VDD_MICROVOLT,
-				    FPC_VDD_MICROVOLT);
-	if (ret)
-		dev_warn(d->dev, "failed to set vdd to %d uV: %d\n",
-			 FPC_VDD_MICROVOLT, ret);
+	/* Respect board constraints on fixed-voltage fingerprint supplies. */
+	if (regulator_is_supported_voltage(d->vdd, FPC_VDD_MICROVOLT,
+					   FPC_VDD_MICROVOLT) > 0) {
+		ret = regulator_set_voltage(d->vdd, FPC_VDD_MICROVOLT,
+					    FPC_VDD_MICROVOLT);
+		if (ret)
+			dev_warn(d->dev, "failed to set vdd to %d uV: %d\n",
+				 FPC_VDD_MICROVOLT, ret);
+	}
 
 	ret = regulator_set_load(d->vdd, FPC_VDD_LOAD_UA);
 	if (ret)
