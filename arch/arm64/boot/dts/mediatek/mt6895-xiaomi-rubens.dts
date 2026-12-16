@@ -423,18 +423,6 @@
 	};
 };
 
-&ssusb {
-	compatible = "mediatek,mtu3", "mediatek,mt6895-mtu3";
-	wakeup-source;
-	mediatek,syscon-wakeup = <&pericfg_ao 0x200 0x67>;
-	/* The PHY 3.3V rail is the real MT6368 VUSB, not the fixed stub. */
-	vusb33-supply = <&mt6368_vusb>;
-};
-
-&usb_host {
-	vusb33-supply = <&mt6368_vusb>;
-};
-
 /* Live Rubens GPUEB shared window (mblock-39-me_GPUEB_SHARED). */
 &gpueb {
 	gpueb_mem_addr = <0x0 0x7c300000>;
