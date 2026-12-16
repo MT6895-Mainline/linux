@@ -18,6 +18,12 @@
 #include "mtu3.h"
 #include "mtu3_dr.h"
 
+/* MT6895 uses two wakeup registers for IP0. */
+#define PERI_WK_CTRL0_6895	0x00
+#define PERI_WK_CTRL2_6895	0x08
+#define WC0_SSUSB_MASK_6895	0x3
+#define WC2_SSUSB_MASK_6895	0x699
+
 /* mt8173 etc */
 #define PERI_WK_CTRL1	0x4
 #define WC1_IS_C(x)	(((x) & 0xf) << 26)  /* cycle debounce */
@@ -64,7 +70,7 @@ enum ssusb_uwk_vers {
 	SSUSB_UWK_V2,
 	SSUSB_UWK_V1_1 = 101,	/* specific revision 1.01 */
 	SSUSB_UWK_V1_2,		/* specific revision 1.02 */
-	SSUSB_UWK_V1_3,		/* mt8195 IP0 */
+	SSUSB_UWK_V1_3,		/* mt6895 and mt8195 IP0 */
 	SSUSB_UWK_V1_5 = 105,	/* mt8195 IP2 */
 	SSUSB_UWK_V1_6,		/* mt8195 IP3 */
 	SSUSB_UWK_V1_7, 	/* mt8196 IP0 */
@@ -97,6 +103,16 @@ static void ssusb_wakeup_ip_sleep_set(struct ssusb_mtk *ssusb, bool enable)
 		val = enable ? msk : 0;
 		break;
 	case SSUSB_UWK_V1_3:
+		if (of_device_is_compatible(ssusb->dev->of_node, "mediatek,mt6895-mtu3")) {
+			reg = ssusb->uwk_reg_base + PERI_WK_CTRL0_6895;
+			msk = WC0_SSUSB_MASK_6895;
+			regmap_update_bits(ssusb->uwk, reg, msk, enable ? msk : 0);
+
+			reg = ssusb->uwk_reg_base + PERI_WK_CTRL2_6895;
+			msk = WC2_SSUSB_MASK_6895;
+			val = enable ? msk : 0;
+			break;
+		}
 		reg = ssusb->uwk_reg_base + PERI_WK_CTRL1_8195;
 		msk = WC1_IS_EN_P0_95 | WC1_IS_C_95(0xf) | WC1_IS_P_95;
 		val = enable ? (WC1_IS_EN_P0_95 | WC1_IS_C_95(0x1)) : 0;
