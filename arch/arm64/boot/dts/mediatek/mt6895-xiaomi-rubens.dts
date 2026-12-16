@@ -527,22 +527,6 @@
 	spk-sw-gpio = <&pio 160 GPIO_ACTIVE_HIGH>;
 };
 
-&mtkaif_ul_off {
-	pins_dat {
-		pinmux = <PINMUX_GPIO209__FUNC_GPIO209>,
-			 <PINMUX_GPIO210__FUNC_GPIO210>,
-			 <PINMUX_GPIO211__FUNC_GPIO211>;
-	};
-};
-
-&mtkaif_ul_on {
-	pins_dat {
-		pinmux = <PINMUX_GPIO209__FUNC_AUD_DAT_MISO0>,
-			 <PINMUX_GPIO210__FUNC_AUD_DAT_MISO1>,
-			 <PINMUX_GPIO211__FUNC_AUD_DAT_MISO2>;
-	};
-};
-
 &i2c1 {
 	fsa4480: typec-mux@42 {
 		compatible = "fcs,fsa4480";
