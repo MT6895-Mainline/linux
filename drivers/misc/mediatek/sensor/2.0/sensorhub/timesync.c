@@ -104,6 +104,7 @@ static int timesync_comm_with_nolock(void)
 		return -ENOMEM;
 	ctrl->sensor_type = 0;
 	ctrl->command = SENS_COMM_CTRL_TIMESYNC_CMD;
+	/* Rubens also needs the full payload, including the clock and RTC fields. */
 	ctrl->length = sizeof(*time);
 	time = (struct sensor_comm_timesync *)ctrl->data;
 
@@ -129,6 +130,10 @@ static int timesync_comm_with_nolock(void)
 		now_time, schedclock, time->month, time->day, time->hour,
 		time->minute, time->second, time->usecond);
 	ret = sensor_comm_ctrl_send(ctrl, sizeof(*ctrl) + ctrl->length);
+	if (ret < 0)
+		pr_warn_ratelimited("clock sync failed: %d\n", ret);
+	else
+		pr_info_once("clock sync acknowledged (%u bytes)\n", ctrl->length);
 	kfree(ctrl);
 
 	return ret;
