@@ -28,13 +28,10 @@ void sensorhub_unregister_sample_cb(sensorhub_sample_cb_t cb);
 int sensorhub_sensor_enable(int sensor_type, int64_t delay, int64_t latency);
 int sensorhub_sensor_disable(int sensor_type);
 
-unsigned int sensorhub_sensor_count(void);
-const struct sensor_info *sensorhub_sensor_at(unsigned int index);
-const struct sensor_info *sensorhub_find_sensor(int sensor_type);
+unsigned int sensorhub_sensor_gain(int sensor_type);
 
-/* IIO frontend (sensorhub_iio.c) */
 /* Publish the hub through /dev/hf_manager (MTK sensor HAL). */
-int sensorhub_hf_init(void);
+int sensorhub_hf_init(struct sensor_info *list, unsigned int count);
 void sensorhub_hf_exit(void);
 void sensorhub_hf_report(const struct sensorhub_sample *s);
 

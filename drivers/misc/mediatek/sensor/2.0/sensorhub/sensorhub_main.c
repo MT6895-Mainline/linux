@@ -57,7 +57,9 @@ struct sensorhub_dev {
 	struct share_mem shm_reader;
 	struct share_mem_data shm_buffer[8];
 
-	struct sensor_info support_list[SENSOR_TYPE_SENSOR_MAX];
+	/* Enumerate into the inactive buffer while HF clients read the other. */
+	struct sensor_info lists[2][SENSOR_TYPE_SENSOR_MAX];
+	struct sensor_info *support_list;
 	unsigned int support_size;
 
 	/* serialises control transfers and sensor state */
@@ -453,27 +455,17 @@ void sensorhub_unregister_sample_cb(sensorhub_sample_cb_t cb)
 	mutex_unlock(&shub.cb_lock);
 }
 
-unsigned int sensorhub_sensor_count(void)
-{
-	return shub.support_size;
-}
-
-const struct sensor_info *sensorhub_sensor_at(unsigned int index)
-{
-	if (index >= shub.support_size)
-		return NULL;
-	return &shub.support_list[index];
-}
-
-const struct sensor_info *sensorhub_find_sensor(int sensor_type)
+/* Firmware rejects zero gains, so zero here means the type is absent. */
+unsigned int sensorhub_sensor_gain(int sensor_type)
 {
 	unsigned int i;
 
+	guard(mutex)(&shub.lock);
 	for (i = 0; i < shub.support_size; i++) {
 		if (shub.support_list[i].sensor_type == sensor_type)
-			return &shub.support_list[i];
+			return shub.support_list[i].gain;
 	}
-	return NULL;
+	return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -569,7 +561,8 @@ static void sensorhub_boot_work_fn(struct work_struct *work)
 {
 	struct sensorhub_dev *dev = container_of(work, struct sensorhub_dev,
 		boot_work);
-	int ret = 0;
+	struct sensor_info *list;
+	int ret, count;
 
 	/*
 	 * Nothing here can work without the receive callbacks, and trying
@@ -588,25 +581,26 @@ static void sensorhub_boot_work_fn(struct work_struct *work)
 
 	timesync_start();
 
-	memset(dev->support_list, 0, sizeof(dev->support_list));
-	dev->support_size = 0;
-	ret = sensor_list_get_list(dev->support_list,
-		ARRAY_SIZE(dev->support_list));
-	if (ret < 0) {
-		pr_err("sensor list request failed %d\n", ret);
+	list = dev->support_list == dev->lists[0] ? dev->lists[1] : dev->lists[0];
+	memset(list, 0, sizeof(dev->lists[0]));
+	count = sensor_list_get_list(list, ARRAY_SIZE(dev->lists[0]));
+	if (count < 0) {
+		pr_err("sensor list request failed %d\n", count);
 		return;
 	}
-	dev->support_size = ret;
+
+	ret = sensorhub_hf_init(list, count);
+	if (ret) {
+		pr_err("sensor list publication failed %d\n", ret);
+		return;
+	}
+	scoped_guard(mutex, &dev->lock) {
+		dev->support_list = list;
+		dev->support_size = count;
+	}
 	sensorhub_dump_list(dev);
-
-	/*
-	 * The firmware list is only known now, so this is where the hub can be
-	 * published to /dev/hf_manager for the MTK sensor HAL.  (Calling it at
-	 * probe time would find an empty list and register nothing.)
-	 */
-	sensorhub_hf_init();
-
 	sensorhub_restore_sensors(dev);
+	atomic_set(&dev->ready, 1);
 }
 
 static int sensorhub_ready_notifier_call(struct notifier_block *this,
@@ -614,14 +608,13 @@ static int sensorhub_ready_notifier_call(struct notifier_block *this,
 {
 	struct sensorhub_dev *dev = &shub;
 
-	if (event) {
-		atomic_set(&dev->ready, 1);
-		if (dev->wq)
-			queue_work(dev->wq, &dev->boot_work);
-	} else {
-		atomic_set(&dev->ready, 0);
+	/* A fast restart can coalesce STOP and READY into a single READY. */
+	cancel_work_sync(&dev->boot_work);
+	atomic_set(&dev->ready, 0);
+	if (event)
+		queue_work(dev->wq, &dev->boot_work);
+	else
 		timesync_stop();
-	}
 
 	return NOTIFY_DONE;
 }
@@ -658,8 +651,8 @@ static int sensorhub_probe(struct platform_device *pdev)
 		goto err_filter;
 	}
 
-	dev->wq = alloc_workqueue("sensorhub",
-		WQ_MEM_RECLAIM | WQ_HIGHPRI | WQ_UNBOUND, 0);
+	/* Never deliver records from the old ring during a boot/reset. */
+	dev->wq = alloc_ordered_workqueue("sensorhub", WQ_MEM_RECLAIM | WQ_HIGHPRI);
 	if (!dev->wq) {
 		ret = -ENOMEM;
 		goto err_wakeup;
@@ -698,8 +691,6 @@ static int sensorhub_probe(struct platform_device *pdev)
 	sensor_ready_notifier_chain_register(&sensorhub_ready_notifier);
 
 	ret = sensorhub_iio_init(&pdev->dev);
-	/* Non-fatal: the camera HAL's sensor data comes from here. */
-	sensorhub_hf_init();
 	if (ret < 0)
 		goto err_ready;
 
@@ -752,9 +743,11 @@ static void sensorhub_remove(struct platform_device *pdev)
 
 	if (READ_ONCE(sensorhub_armed))
 		host_ready_exit();
-	sensorhub_hf_exit();
-	sensorhub_iio_exit();
 	sensor_ready_notifier_chain_unregister(&sensorhub_ready_notifier);
+	cancel_work_sync(&dev->boot_work);
+	sensorhub_iio_exit();
+	atomic_set(&dev->ready, 0);
+	sensorhub_hf_exit();
 	sensor_comm_notify_handler_unregister(SENS_COMM_NOTIFY_DATA_CMD);
 	sensor_comm_notify_handler_unregister(SENS_COMM_NOTIFY_FULL_CMD);
 	share_mem_config_handler_unregister(SHARE_MEM_DATA_PAYLOAD_TYPE);
@@ -766,7 +759,6 @@ static void sensorhub_remove(struct platform_device *pdev)
 	sensor_comm_exit();
 	timesync_exit();
 	cancel_work_sync(&dev->work);
-	cancel_work_sync(&dev->boot_work);
 	destroy_workqueue(dev->wq);
 	wakeup_source_unregister(dev->wakeup_src);
 	timesync_filter_exit(&dev->filter);

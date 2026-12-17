@@ -28,12 +28,11 @@
 #define SHUB_HF_NAME "xaga-sensorhub"
 
 static struct hf_device shub_hf_dev;
-static struct sensor_info shub_hf_list[SENSOR_TYPE_SENSOR_MAX];
 static bool shub_hf_registered;
 
 static int shub_hf_enable(struct hf_device *hfdev, int sensor_type, int en)
 {
-	if (!sensorhub_find_sensor(sensor_type))
+	if (!sensorhub_sensor_gain(sensor_type))
 		return -EINVAL;
 
 	if (en)
@@ -45,7 +44,7 @@ static int shub_hf_enable(struct hf_device *hfdev, int sensor_type, int en)
 static int shub_hf_batch(struct hf_device *hfdev, int sensor_type,
 			 int64_t delay, int64_t latency)
 {
-	if (!sensorhub_find_sensor(sensor_type))
+	if (!sensorhub_sensor_gain(sensor_type))
 		return -EINVAL;
 
 	/* hf_manager keeps the state; (re)program the SCP for the new delay. */
@@ -77,38 +76,12 @@ void sensorhub_hf_report(const struct sensorhub_sample *s)
 	manager->report(manager, &event);
 }
 
-static unsigned int shub_hf_build_list(void)
+static void sensorhub_hf_register(struct sensor_info *list, unsigned int n)
 {
-	unsigned int i, n = sensorhub_sensor_count();
-
-	if (n > ARRAY_SIZE(shub_hf_list))
-		n = ARRAY_SIZE(shub_hf_list);
-
-	for (i = 0; i < n; i++) {
-		const struct sensor_info *info = sensorhub_sensor_at(i);
-
-		if (!info)
-			break;
-		shub_hf_list[i] = *info;
-	}
-
-	shub_hf_dev.support_list = shub_hf_list;
-	shub_hf_dev.support_size = i;
-
-	return i;
-}
-
-int sensorhub_hf_init(void)
-{
-	unsigned int n;
 	int ret;
 
-	n = shub_hf_build_list();
-	if (!n) {
-		pr_info("sensorhub: no firmware sensors yet, hf_manager not registered\n");
-		return -ENODEV;
-	}
-
+	shub_hf_dev.support_list = list;
+	shub_hf_dev.support_size = n;
 	shub_hf_dev.dev_name = SHUB_HF_NAME;
 	shub_hf_dev.device_poll = HF_DEVICE_IO_POLLING;
 	shub_hf_dev.device_bus = HF_DEVICE_IO_ASYNC;
@@ -125,14 +98,14 @@ int sensorhub_hf_init(void)
 	ret = hf_device_register(&shub_hf_dev);
 	if (ret) {
 		pr_err("sensorhub: hf_device_register failed: %d\n", ret);
-		return ret;
+		return;
 	}
 
 	ret = hf_manager_create(&shub_hf_dev);
 	if (ret) {
 		pr_err("sensorhub: hf_manager_create failed: %d\n", ret);
 		hf_device_unregister(&shub_hf_dev);
-		return ret;
+		return;
 	}
 
 	/*
@@ -143,7 +116,17 @@ int sensorhub_hf_init(void)
 	shub_hf_registered = true;
 	pr_info("sensorhub: hf_manager device \"%s\" registered, %u sensors\n",
 		SHUB_HF_NAME, n);
+}
 
+int sensorhub_hf_init(struct sensor_info *list, unsigned int n)
+{
+	if (shub_hf_registered)
+		return hf_manager_update_sensors(&shub_hf_dev, list, n);
+	if (!n)
+		return -ENODEV;
+
+	/* A missing optional HF frontend must not prevent IIO from starting. */
+	sensorhub_hf_register(list, n);
 	return 0;
 }
 

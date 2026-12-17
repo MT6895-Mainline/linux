@@ -121,11 +121,7 @@ static s32 sensorhub_mag_heading(s32 mx, s32 my, s32 mz, bool compensated);
  */
 static int sensorhub_iio_gain(int sensor_type)
 {
-	const struct sensor_info *info = sensorhub_find_sensor(sensor_type);
-
-	if (!info || !info->gain)
-		return 1;
-	return info->gain;
+	return sensorhub_sensor_gain(sensor_type) ?: 1;
 }
 
 /* ------------------------------------------------------------------ */
