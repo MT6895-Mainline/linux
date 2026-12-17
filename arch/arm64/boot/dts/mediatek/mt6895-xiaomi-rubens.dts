@@ -306,6 +306,18 @@
 	};
 };
 
+/*
+ * Match the MT6895 Android SCP frequency votes. RTOS runs continuously
+ * and has no separate vote on Rubens. A fixed 700 MHz RTOS vote would
+ * exceed the highest OPP as soon as any sensor is enabled.
+ */
+&scp {
+	scp_feature_tbl = <0 40 0>, <1 350 0>, <2 26 0>, <3 0 0>,
+			  <4 200 1>, <5 0 0>, <6 135 0>, <7 10 0>,
+			  <8 80 0>, <9 43 0>, <10 22 0>, <11 20 0>,
+			  <12 100 0>, <13 200 0>;
+};
+
 &dsi0 {
 	status = "okay";
 	/delete-node/ panel@1;
