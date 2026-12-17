@@ -27,6 +27,7 @@ void sensorhub_unregister_sample_cb(sensorhub_sample_cb_t cb);
 
 int sensorhub_sensor_enable(int sensor_type, int64_t delay, int64_t latency);
 int sensorhub_sensor_disable(int sensor_type);
+int sensorhub_flush_steps(unsigned int timeout_ms);
 
 unsigned int sensorhub_sensor_gain(int sensor_type);
 
@@ -37,5 +38,6 @@ void sensorhub_hf_report(const struct sensorhub_sample *s);
 
 int sensorhub_iio_init(struct device *parent);
 void sensorhub_iio_exit(void);
+void sensorhub_iio_reset_steps(void);
 
 #endif

@@ -26,6 +26,7 @@
 #define pr_fmt(fmt) "sensorhub_iio " fmt
 
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/kernel.h>
 #include <linux/slab.h>
 #include <linux/mutex.h>
@@ -122,6 +123,19 @@ static s32 sensorhub_mag_heading(s32 mx, s32 my, s32 mz, bool compensated);
 static int sensorhub_iio_gain(int sensor_type)
 {
 	return sensorhub_sensor_gain(sensor_type) ?: 1;
+}
+
+void sensorhub_iio_reset_steps(void)
+{
+	struct sensorhub_iio_state *st = steps_state;
+
+	if (!st || !of_machine_is_compatible("xiaomi,rubens"))
+		return;
+
+	/* An empty flush after an SCP restart has no pre-restart samples. */
+	guard(mutex)(&st->lock);
+	st->value[0] = 0;
+	st->has_data = false;
 }
 
 /* ------------------------------------------------------------------ */
@@ -572,13 +586,24 @@ static int sensorhub_iio_read_raw(struct iio_dev *indio_dev,
 		if (ret < 0)
 			return ret;
 
-		ret = wait_event_interruptible_timeout(st->read_wait,
-				READ_ONCE(st->has_data),
-				msecs_to_jiffies(SENSORHUB_IIO_READ_TIMEOUT_MS));
-		if (ret < 0)
-			return ret;	/* interrupted by a signal */
-		if (ret == 0)
-			return -ETIMEDOUT;
+		if (st->sensor_type == SENSOR_TYPE_STEP_COUNTER &&
+		    of_machine_is_compatible("xiaomi,rubens")) {
+			/*
+			 * The counter only publishes changes. Return the last
+			 * count (initially zero) only after a successful flush.
+			 */
+			ret = sensorhub_flush_steps(SENSORHUB_IIO_READ_TIMEOUT_MS);
+			if (ret)
+				return ret;
+		} else {
+			ret = wait_event_interruptible_timeout(st->read_wait,
+					READ_ONCE(st->has_data),
+					msecs_to_jiffies(SENSORHUB_IIO_READ_TIMEOUT_MS));
+			if (ret < 0)
+				return ret;
+			if (!ret)
+				return -ETIMEDOUT;
+		}
 
 		mutex_lock(&st->lock);
 		*val = st->value[chan->scan_index];

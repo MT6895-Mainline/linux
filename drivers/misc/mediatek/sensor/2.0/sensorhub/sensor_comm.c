@@ -138,8 +138,10 @@ int sensor_comm_ctrl_send(struct sensor_comm_ctrl *ctrl, unsigned int size)
 		 * -ENODEV means the receive callbacks are not registered yet;
 		 * retrying cannot help and each attempt would stall for the
 		 * full ACK timeout.
+		 * A lost ACK may still produce a FLUSH marker without a sequence.
+		 * Retrying would leave a second marker for the next reader.
 		 */
-		if (ret == -ENODEV)
+		if (ret == -ENODEV || ctrl->command == SENS_COMM_CTRL_FLUSH_CMD)
 			break;
 	} while (retry++ < max_retry && ret < 0);
 

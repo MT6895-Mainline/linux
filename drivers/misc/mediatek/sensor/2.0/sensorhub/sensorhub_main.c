@@ -25,6 +25,7 @@
 #define pr_fmt(fmt) "sensorhub " fmt
 
 #include <linux/module.h>
+#include <linux/completion.h>
 #include <linux/kernel.h>
 #include <linux/slab.h>
 #include <linux/mutex.h>
@@ -80,6 +81,9 @@ struct sensorhub_dev {
 };
 
 static struct sensorhub_dev shub;
+static DEFINE_MUTEX(step_flush_lock);
+static DECLARE_COMPLETION(step_flush_done);
+static bool step_flush_pending;
 
 /* ---- temporary bring-up instrumentation ---- */
 static atomic_t dbg_notify_calls = ATOMIC_INIT(0);
@@ -231,6 +235,9 @@ static void sensorhub_deliver(struct sensorhub_dev *dev,
 	 * sensor type is out of range.
 	 */
 	if (src->action != DATA_ACTION) {
+		if (src->action == FLUSH_ACTION &&
+		    src->sensor_type == SENSOR_TYPE_STEP_COUNTER)
+			complete(&step_flush_done);
 		atomic_inc(&dbg_deliver_nonaction);
 		atomic_set(&dbg_deliver_action_val, src->action);
 		return;
@@ -356,6 +363,44 @@ static int sensorhub_comm_with(int sensor_type, int cmd,
 	ret = sensor_comm_ctrl_send(ctrl, sizeof(*ctrl) + ctrl->length);
 	kfree(ctrl);
 	return ret;
+}
+
+/*
+ * The command ACK has a sequence number, but the ring marker does not.
+ * Never overlap two flushes, even if the first caller stopped waiting.
+ */
+int sensorhub_flush_steps(unsigned int timeout_ms)
+{
+	long ret;
+
+	guard(mutex)(&step_flush_lock);
+	if (!atomic_read(&shub.ready) || !sensorhub_sensor_gain(SENSOR_TYPE_STEP_COUNTER))
+		return -ENODEV;
+
+	if (step_flush_pending && !try_wait_for_completion(&step_flush_done))
+		return -EAGAIN;
+
+	reinit_completion(&step_flush_done);
+	/* A STOP racing reinit_completion() may have already woken us. */
+	if (!atomic_read(&shub.ready))
+		return -ENODEV;
+	ret = sensorhub_comm_with(SENSOR_TYPE_STEP_COUNTER, SENS_COMM_CTRL_FLUSH_CMD,
+				  NULL, 0);
+	if (ret < 0) {
+		/* Only a local failure or explicit rejection rules out delivery. */
+		step_flush_pending = ret != -ENOMEM && ret != -ENODEV &&
+				     ret != -EBUSY && ret != -EREMOTEIO;
+		return ret;
+	}
+
+	ret = wait_for_completion_interruptible_timeout(&step_flush_done,
+							msecs_to_jiffies(timeout_ms));
+	step_flush_pending = ret <= 0;
+	if (!atomic_read(&shub.ready))
+		return -ENODEV;
+	if (ret < 0)
+		return ret;
+	return ret ? 0 : -ETIMEDOUT;
 }
 
 static int sensorhub_clamp_batch(int64_t *delay, int64_t *latency)
@@ -573,6 +618,10 @@ static void sensorhub_boot_work_fn(struct work_struct *work)
 		return;
 	}
 
+	/* Drain the previous reader before resetting the shared-memory rings. */
+	scoped_guard(mutex, &step_flush_lock)
+		step_flush_pending = false;
+
 	ret = share_mem_config();
 	if (ret < 0) {
 		pr_err("shared memory config failed %d\n", ret);
@@ -599,6 +648,7 @@ static void sensorhub_boot_work_fn(struct work_struct *work)
 		dev->support_size = count;
 	}
 	sensorhub_dump_list(dev);
+	sensorhub_iio_reset_steps();
 	sensorhub_restore_sensors(dev);
 	atomic_set(&dev->ready, 1);
 }
@@ -611,6 +661,7 @@ static int sensorhub_ready_notifier_call(struct notifier_block *this,
 	/* A fast restart can coalesce STOP and READY into a single READY. */
 	cancel_work_sync(&dev->boot_work);
 	atomic_set(&dev->ready, 0);
+	complete(&step_flush_done);
 	if (event)
 		queue_work(dev->wq, &dev->boot_work);
 	else
@@ -747,6 +798,7 @@ static void sensorhub_remove(struct platform_device *pdev)
 	cancel_work_sync(&dev->boot_work);
 	sensorhub_iio_exit();
 	atomic_set(&dev->ready, 0);
+	complete(&step_flush_done);
 	sensorhub_hf_exit();
 	sensor_comm_notify_handler_unregister(SENS_COMM_NOTIFY_DATA_CMD);
 	sensor_comm_notify_handler_unregister(SENS_COMM_NOTIFY_FULL_CMD);
