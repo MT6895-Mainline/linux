@@ -17,24 +17,9 @@
 #include "mtk-base-afe.h"
 #include "mtk-afe-external.h"
 
-#if IS_ENABLED(CONFIG_SND_SOC_MTK_SRAM)
-#include "mtk-sram-manager.h"
-#endif
-/* dsp relate */
-#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP)
-#include "../audio_dsp/mtk-dsp-common_define.h"
-#include "../audio_dsp/mtk-dsp-common.h"
-#include "../audio_dsp/mtk-dsp-mem-control.h"
-#endif
-
 #if IS_ENABLED(CONFIG_MTK_AUDIODSP_SUPPORT)
 #include "adsp_helper.h"
 #endif
-
-#if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
-#endif
-
-#include "mtk-mmap-ion.h"
 
 
 #define AFE_BASE_END_OFFSET 8
@@ -168,127 +153,23 @@ int mtk_afe_fe_hw_params(struct snd_pcm_substream *substream,
 	struct mtk_base_afe *afe = snd_soc_dai_get_drvdata(dai);
 	int id = snd_soc_rtd_to_cpu(rtd, 0)->id;
 	struct mtk_base_afe_memif *memif = &afe->memif[id];
-	int ret = 0;
+	int ret;
 	unsigned int channels = params_channels(params);
 	unsigned int rate = params_rate(params);
 	snd_pcm_format_t format = params_format(params);
 
-	// mmap don't alloc buffer
-	if (memif->use_mmap_share_mem != 0) {
-		unsigned long phy_addr;
-		void *vir_addr;
-
-		substream->runtime->dma_bytes = params_buffer_bytes(params);
-		if (substream->runtime->dma_bytes > MMAP_BUFFER_SIZE) {
-			substream->runtime->dma_bytes = MMAP_BUFFER_SIZE;
-			dev_warn(afe->dev, "%s(), mmap error buffer size\n",
-				 __func__);
-		}
-		if (memif->use_mmap_share_mem == 1) {
-			mtk_get_mmap_dl_buffer(&phy_addr, &vir_addr);
-			dev_info(afe->dev, "%s, DL assign area %p, addr %ld\n",
-				 __func__, vir_addr, phy_addr);
-			substream->runtime->dma_area = vir_addr;
-			substream->runtime->dma_addr = phy_addr;
-		} else if (memif->use_mmap_share_mem == 2) {
-			mtk_get_mmap_ul_buffer(&phy_addr, &vir_addr);
-			dev_info(afe->dev, "%s, UL assign area %p, addr %ld\n",
-				 __func__, vir_addr, phy_addr);
-			substream->runtime->dma_area = vir_addr;
-			substream->runtime->dma_addr = phy_addr;
-		} else {
-			dev_warn(afe->dev, "mmap share mem %d not support\n",
-				 memif->use_mmap_share_mem);
-		}
-		goto MEM_ALLOCATE_DONE;
-	}
-
-#if IS_ENABLED(CONFIG_SND_SOC_MTK_SRAM)
-	/*
-	 * hw_params may be called several time,
-	 * free sram of this substream first
-	 */
-	mtk_audio_sram_free(afe->sram, substream);
-
-	substream->runtime->dma_bytes = params_buffer_bytes(params);
-
-	if (memif->use_dram_only == 0 &&
-	    mtk_audio_sram_allocate(afe->sram,
-				    &substream->runtime->dma_addr,
-				    &substream->runtime->dma_area,
-				    substream->runtime->dma_bytes,
-				    substream,
-				    params_format(params), false) == 0) {
-		memif->using_sram = 1;
-	} else
-#endif
-	{
-		memif->using_sram = 0;
-#if IS_ENABLED(CONFIG_MTK_VOW_SUPPORT)
-		if (memif->vow_barge_in_enable) {
-			ret = notify_allocate_mem(NOTIFIER_VOW_ALLOCATE_MEM, substream);
-			if (ret != NOTIFY_STOP) {
-				dev_err(afe->dev,
-					"%s(), vow_barge_in allocate mem err: %d\n",
-					__func__, ret);
-				return -EINVAL;
-			}
-
-			goto MEM_ALLOCATE_DONE;
-		}
-#endif
-
-#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP)
-		if (memif->use_adsp_share_mem) {
-			ret = mtk_adsp_allocate_mem(substream,
-						    params_buffer_bytes(params));
-			if (ret < 0) {
-				dev_err(afe->dev, "%s(), adsp_share_mem: %d, err: %d\n",
-					__func__, memif->use_adsp_share_mem, ret);
-				return ret;
-			}
-
-			goto MEM_ALLOCATE_DONE;
-		}
-#endif
-
-#if IS_ENABLED(CONFIG_MTK_ULTRASND_PROXIMITY)
-	if (memif->scp_ultra_enable) {
-		ret = notify_allocate_mem(NOTIFIER_ULTRASOUND_ALLOCATE_MEM, substream);
-		if (ret != NOTIFY_STOP) {
-			dev_err(afe->dev, "%s(), scp_ultra_enable: %d, err: %d\n",
-				__func__, memif->scp_ultra_enable, ret);
-			return -EINVAL;
-		}
-
-		goto MEM_ALLOCATE_DONE;
-	}
-#endif
-		ret = snd_pcm_lib_malloc_pages(substream,
-					       params_buffer_bytes(params));
-		if (ret < 0) {
-			dev_err(afe->dev,
-				"%s(), snd_pcm_lib_malloc_pages err: %d\n",
-				__func__, ret);
-			return ret;
-		}
-	}
-MEM_ALLOCATE_DONE:
-	dev_info(afe->dev,
-		 "%s(), %s, use_adsp_share_mem %d, using_sram %d, use_dram_only %d, ch %d, rate %d, fmt %d, dma_addr %pad, dma_area %p, dma_bytes 0x%zx\n",
-		 __func__, memif->data->name,
-		 memif->use_adsp_share_mem,
-		 memif->using_sram, memif->use_dram_only,
-		 channels, rate, format,
-		 &substream->runtime->dma_addr,
-		 substream->runtime->dma_area,
-		 substream->runtime->dma_bytes);
-
-	memset_io(substream->runtime->dma_area, 0,
-		  substream->runtime->dma_bytes);
-
-	if (memif->using_sram == 0 && afe->request_dram_resource)
+	if (!memif->using_sram && afe->request_dram_resource)
 		afe->request_dram_resource(afe->dev);
+
+	dev_dbg(afe->dev, "%s(), %s, ch %d, rate %d, fmt %d, dma_addr %pad, dma_area %p, dma_bytes 0x%zx\n",
+		__func__, memif->data->name,
+		channels, rate, format,
+		&substream->runtime->dma_addr,
+		substream->runtime->dma_area,
+		substream->runtime->dma_bytes);
+
+	memset_io((void __force __iomem *)substream->runtime->dma_area, 0,
+		  substream->runtime->dma_bytes);
 
 	/* set addr */
 	ret = mtk_memif_set_addr(afe, id,
@@ -324,10 +205,6 @@ MEM_ALLOCATE_DONE:
 			__func__, id, format, ret);
 		return ret;
 	}
-#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP)
-	afe_pcm_ipi_to_dsp(AUDIO_DSP_TASK_PCM_HWPARAM,
-			   substream, params, dai, afe);
-#endif
 
 	return 0;
 }
@@ -337,55 +214,11 @@ int mtk_afe_fe_hw_free(struct snd_pcm_substream *substream,
 		       struct snd_soc_dai *dai)
 {
 	struct mtk_base_afe *afe = snd_soc_dai_get_drvdata(dai);
-	struct snd_soc_pcm_runtime *rtd = substream->private_data;
-	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
-	struct mtk_base_afe_memif *memif = &afe->memif[cpu_dai->id];
 
-	dev_info(afe->dev,
-		 "%s(), %s, use_adsp_share_mem %d, using_sram %d, use_dram_only %d, dma_addr %pad, dma_area %p, dma_bytes 0x%zx, vow_barge_in_enable %d\n",
-		 __func__, memif->data->name,
-		 memif->use_adsp_share_mem,
-		 memif->using_sram, memif->use_dram_only,
-		 &substream->runtime->dma_addr,
-		 substream->runtime->dma_area,
-		 substream->runtime->dma_bytes,
-		 memif->vow_barge_in_enable);
-
-#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP)
-	afe_pcm_ipi_to_dsp(AUDIO_DSP_TASK_PCM_HWFREE,
-			   substream, NULL, dai, afe);
-#endif
-
-	if (memif->using_sram == 0 && afe->release_dram_resource)
+	if (afe->release_dram_resource)
 		afe->release_dram_resource(afe->dev);
 
-	// mmap do not free buffer
-	if (memif->use_mmap_share_mem)
-		return 0;
-
-#if IS_ENABLED(CONFIG_SND_SOC_MTK_SRAM)
-	if (memif->using_sram) {
-		memif->using_sram = 0;
-		return mtk_audio_sram_free(afe->sram, substream);
-	} else
-#endif
-	{
-#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP)
-		if (is_adsp_genpool_addr_valid(substream))
-			return mtk_adsp_free_mem(substream);
-#endif
-#if IS_ENABLED(CONFIG_MTK_ULTRASND_PROXIMITY)
-		// ultrasound uses reserve dram, ignore free
-		if (memif->scp_ultra_enable)
-			return 0;
-#endif
-#if IS_ENABLED(CONFIG_MTK_VOW_SUPPORT)
-		// vow uses reserve dram, ignore free
-		if (memif->vow_barge_in_enable)
-			return 0;
-#endif
-		return snd_pcm_lib_free_pages(substream);
-	}
+	return 0;
 }
 EXPORT_SYMBOL_GPL(mtk_afe_fe_hw_free);
 
@@ -471,20 +304,6 @@ int mtk_afe_fe_prepare(struct snd_pcm_substream *substream,
 		}
 	}
 
-	/* The data type of stop_threshold in userspace is unsigned int.
-	 * However its data type in kernel space is unsigned long.
-	 * It needs to convert to ULONG_MAX in kernel space
-	 */
-	if (substream->runtime->stop_threshold == ~(0U))
-		substream->runtime->stop_threshold = ULONG_MAX;
-	if (substream->runtime->stop_threshold == S32_MAX)
-		substream->runtime->stop_threshold = LONG_MAX;
-
-#if IS_ENABLED(CONFIG_SND_SOC_MTK_AUDIO_DSP)
-	afe_pcm_ipi_to_dsp(AUDIO_DSP_TASK_PCM_PREPARE,
-			   substream, NULL, dai, afe);
-#endif
-
 	return 0;
 }
 EXPORT_SYMBOL_GPL(mtk_afe_fe_prepare);
@@ -499,7 +318,6 @@ const struct snd_soc_dai_ops mtk_afe_fe_ops = {
 };
 EXPORT_SYMBOL_GPL(mtk_afe_fe_ops);
 
-static DEFINE_MUTEX(irqs_lock);
 int mtk_dynamic_irq_acquire(struct mtk_base_afe *afe)
 {
 	int i;
@@ -541,9 +359,11 @@ int mtk_afe_suspend(struct snd_soc_component *component)
 			devm_kcalloc(dev, afe->reg_back_up_list_num,
 				     sizeof(unsigned int), GFP_KERNEL);
 
-	for (i = 0; i < afe->reg_back_up_list_num; i++)
-		regmap_read(regmap, afe->reg_back_up_list[i],
-			    &afe->reg_back_up[i]);
+	if (afe->reg_back_up) {
+		for (i = 0; i < afe->reg_back_up_list_num; i++)
+			regmap_read(regmap, afe->reg_back_up_list[i],
+				    &afe->reg_back_up[i]);
+	}
 
 	afe->suspended = true;
 	afe->runtime_suspend(dev);
@@ -556,19 +376,20 @@ int mtk_afe_resume(struct snd_soc_component *component)
 	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
 	struct device *dev = afe->dev;
 	struct regmap *regmap = afe->regmap;
-	int i = 0;
+	int i;
 
 	if (pm_runtime_status_suspended(dev) || !afe->suspended)
 		return 0;
 
 	afe->runtime_resume(dev);
 
-	if (!afe->reg_back_up)
+	if (!afe->reg_back_up) {
 		dev_dbg(dev, "%s no reg_backup\n", __func__);
-
-	for (i = 0; i < afe->reg_back_up_list_num; i++)
-		mtk_regmap_write(regmap, afe->reg_back_up_list[i],
-				 afe->reg_back_up[i]);
+	} else {
+		for (i = 0; i < afe->reg_back_up_list_num; i++)
+			mtk_regmap_write(regmap, afe->reg_back_up_list[i],
+					 afe->reg_back_up[i]);
+	}
 
 	afe->suspended = false;
 	return 0;
@@ -590,7 +411,7 @@ unsigned int is_afe_need_triggered(struct mtk_base_afe_memif *memif)
 }
 EXPORT_SYMBOL_GPL(is_afe_need_triggered);
 
-int raw_mtk_memif_set_enable(struct mtk_base_afe *afe, int id)
+static int raw_mtk_memif_set_enable(struct mtk_base_afe *afe, int id)
 {
 	struct mtk_base_afe_memif *memif = &afe->memif[id];
 	int reg = 0;
@@ -610,7 +431,7 @@ int raw_mtk_memif_set_enable(struct mtk_base_afe *afe, int id)
 				      1, 1, memif->data->enable_shift);
 }
 
-int raw_mtk_memif_set_disable(struct mtk_base_afe *afe, int id)
+static int raw_mtk_memif_set_disable(struct mtk_base_afe *afe, int id)
 {
 	struct mtk_base_afe_memif *memif = &afe->memif[id];
 	int reg = 0;
@@ -789,9 +610,10 @@ int mtk_memif_set_addr(struct mtk_base_afe *afe, int id,
 	unsigned int phys_buf_addr_upper_32 = upper_32_bits(dma_addr);
 	unsigned int value;
 
-	/* check the memif already disable */
-	regmap_read(afe->regmap, memif->data->enable_reg, &value);
-	if (value & 0x1 << memif->data->enable_shift) {
+	/* Only the bit-banded AFE needs to stop a live MEMIF here. */
+	if (afe->is_memif_bit_banding && memif->data->enable_shift >= 0 &&
+	    !regmap_read(afe->regmap, memif->data->enable_reg, &value) &&
+	    (value & BIT(memif->data->enable_shift))) {
 		mtk_memif_set_disable(afe, id);
 		pr_info("%s memif[%d] is enabled before set_addr, en:0x%x",
 			__func__, id, value);
@@ -827,10 +649,19 @@ int mtk_memif_set_addr(struct mtk_base_afe *afe, int id,
 				 phys_buf_addr_upper_32);
 	}
 
-	/* set MSB to 33-bit */
-	if (memif->data->msb_reg >= 0)
+	/*
+	 * set MSB to 33-bit, for memif address
+	 * only for memif base address, if msb_end_reg exists
+	 */
+	if (memif->data->msb_reg)
 		mtk_regmap_update_bits(afe->regmap, memif->data->msb_reg,
-				1, msb_at_bit33, memif->data->msb_shift);
+				       1, msb_at_bit33, memif->data->msb_shift);
+
+	/* set MSB to 33-bit, for memif end address */
+	if (memif->data->msb_end_reg)
+		mtk_regmap_update_bits(afe->regmap, memif->data->msb_end_reg,
+				       1, msb_at_bit33,
+				       memif->data->msb_end_shift);
 
 	return 0;
 }
@@ -857,6 +688,13 @@ int mtk_memif_set_channel(struct mtk_base_afe *afe,
 		mono = (channel == 1) ? 0 : 1;
 	else
 		mono = (channel == 1) ? 1 : 0;
+
+	/* for specific configuration of memif mono mode */
+	if (memif->data->int_odd_flag_reg)
+		mtk_regmap_update_bits(afe->regmap,
+				       memif->data->int_odd_flag_reg,
+				       1, mono,
+				       memif->data->int_odd_flag_shift);
 
 	return mtk_regmap_update_bits(afe->regmap, memif->data->mono_reg,
 				      1, mono, memif->data->mono_shift);

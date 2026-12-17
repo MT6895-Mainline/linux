@@ -101,7 +101,7 @@ static int mt6895_fe_startup(struct snd_pcm_substream *substream,
 	return ret;
 }
 
-void mt6895_fe_shutdown(struct snd_pcm_substream *substream,
+static void mt6895_fe_shutdown(struct snd_pcm_substream *substream,
 			struct snd_soc_dai *dai)
 {
 	struct snd_soc_pcm_runtime *rtd = substream->private_data;
@@ -123,7 +123,7 @@ void mt6895_fe_shutdown(struct snd_pcm_substream *substream,
 	}
 }
 
-int mt6895_fe_trigger(struct snd_pcm_substream *substream, int cmd,
+static int mt6895_fe_trigger(struct snd_pcm_substream *substream, int cmd,
 		      struct snd_soc_dai *dai)
 {
 	struct snd_soc_pcm_runtime *rtd = substream->private_data;
@@ -258,7 +258,7 @@ static int mt6895_irq_fs(struct snd_pcm_substream *substream, unsigned int rate)
 	return mt6895_general_rate_transform(afe->dev, rate);
 }
 
-int mt6895_get_memif_pbuf_size(struct snd_pcm_substream *substream)
+static int mt6895_get_memif_pbuf_size(struct snd_pcm_substream *substream)
 {
 	struct snd_pcm_runtime *runtime = substream->runtime;
 
@@ -272,9 +272,9 @@ int mt6895_get_memif_pbuf_size(struct snd_pcm_substream *substream)
 static const struct snd_soc_dai_ops mt6895_memif_dai_ops = {
 	.startup        = mt6895_fe_startup,
 	.shutdown       = mt6895_fe_shutdown,
-	.hw_params      = mtk_afe_fe_hw_params,
-	.hw_free        = mtk_afe_fe_hw_free,
-	.prepare        = mtk_afe_fe_prepare,
+	.hw_params      = mtk_sp_fe_hw_params,
+	.hw_free        = mtk_sp_fe_hw_free,
+	.prepare        = mtk_sp_fe_prepare,
 	.trigger        = mt6895_fe_trigger,
 };
 
@@ -3642,7 +3642,7 @@ static int mt6895_afe_pcm_mmap(struct snd_soc_component *component,
 static const struct snd_soc_component_driver mt6895_afe_component = {
 	.name = AFE_PCM_NAME,
 	.probe = mt6895_afe_component_probe,
-	.pcm_new = mtk_afe_pcm_new,
+	.pcm_new = mtk_sp_pcm_new,
 	.pcm_free = mtk_afe_pcm_free,
 	.open = mtk_afe_pcm_open,
 	.pointer = mtk_afe_pcm_pointer,
