@@ -5,6 +5,7 @@
 
 #include <linux/platform_device.h>
 #include <linux/io.h>
+#include <linux/interrupt.h>
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/errno.h>
@@ -275,8 +276,9 @@ int mtk_ipi_register(struct mtk_ipi_device *ipidev, int ipi_id,
 		return IPI_DUPLEX;
 	}
 	pin_recv->mbox_pin_cb = cb;
-	pin_recv->pin_buf = msg;
 	pin_recv->prdata = prdata;
+	/* Publish the callback and its private data before the ISR sees the buffer. */
+	smp_store_release(&pin_recv->pin_buf, msg);
 
 	mutex_unlock(&ipidev->mutex_ipi_reg);
 
@@ -298,7 +300,9 @@ int mtk_ipi_unregister(struct mtk_ipi_device *ipidev, int ipi_id)
 
 	mutex_lock(&ipidev->mutex_ipi_reg);
 
-	/* Drop the ipi and reset the record */
+	/* Stop new deliveries and let an in-flight ISR finish using the client. */
+	WRITE_ONCE(pin_recv->pin_buf, NULL);
+	synchronize_irq(ipidev->mbdev->info_table[pin_recv->mbox].irq_num);
 	complete(&pin_recv->notify);
 
 	spin_lock_irqsave(&ipidev->lock_monitor, flags);
@@ -307,7 +311,6 @@ int mtk_ipi_unregister(struct mtk_ipi_device *ipidev, int ipi_id)
 	spin_unlock_irqrestore(&ipidev->lock_monitor, flags);
 
 	pin_recv->mbox_pin_cb = NULL;
-	pin_recv->pin_buf = NULL;
 	pin_recv->prdata = NULL;
 
 	mutex_unlock(&ipidev->mutex_ipi_reg);

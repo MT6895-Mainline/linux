@@ -512,7 +512,7 @@ static irqreturn_t mtk_mbox_isr(int irq, void *dev_id)
 	const uint64_t timeout_time = 1 * 1000 * 1000; /* 1ms */
 	uint64_t start_time, end_time, cbtimediff;
 	uint32_t execute_count = 0;
-	//void *user_data;
+	void *buf;
 	int ret;
 	int i;
 
@@ -542,11 +542,14 @@ static irqreturn_t mtk_mbox_isr(int irq, void *dev_id)
 		if (((0x1 << pin_recv->pin_index) & irq_status) > 0x0) {
 			pin_recv->recv_record.recv_irq_count++;
 			irq_temp = irq_temp | (0x1 << pin_recv->pin_index);
-			/*check user buf*/
-			if (!pin_recv->pin_buf) {
-				pr_err("[MBOX Error]null ptr dev=%s ipi_id=%d",
-					mbdev->name, pin_recv->chan_id);
-				BUG_ON(1);
+			/*
+			 * Acknowledge late replies without copying or notifying.
+			 * Registration publishes the buffer after the callback.
+			 */
+			buf = smp_load_acquire(&pin_recv->pin_buf);
+			if (!buf) {
+				irq_status &= ~BIT(pin_recv->pin_index);
+				continue;
 			}
 			if (minfo->opt == MBOX_OPT_QUEUE_DIR ||
 			 minfo->opt == MBOX_OPT_QUEUE_SMEM) {
@@ -554,7 +557,7 @@ static irqreturn_t mtk_mbox_isr(int irq, void *dev_id)
 				ipihead = (struct mtk_ipi_msg_hd *)(minfo->base
 					+ (pin_recv->offset * MBOX_SLOT_SIZE));
 				ret = mtk_mbox_read_hd(mbdev, mbox,
-					pin_recv->offset, pin_recv->pin_buf);
+					pin_recv->offset, buf);
 
 				if (pin_recv->recv_opt == MBOX_RECV_MESSAGE
 					&& pin_recv->cb_ctx_opt
@@ -564,7 +567,7 @@ static irqreturn_t mtk_mbox_isr(int irq, void *dev_id)
 					pin_recv->recv_record.pre_timestamp
 						= cpu_clock(0);
 					pin_recv->mbox_pin_cb(ipihead->id,
-					pin_recv->prdata, pin_recv->pin_buf,
+					pin_recv->prdata, buf,
 					(unsigned int)ipihead->len);
 					pin_recv->recv_record.post_timestamp
 						= cpu_clock(0);
@@ -581,7 +584,7 @@ static irqreturn_t mtk_mbox_isr(int irq, void *dev_id)
 			} else {
 				/*direct mode*/
 				ret = mtk_mbox_read(mbdev, mbox,
-					pin_recv->offset, pin_recv->pin_buf,
+					pin_recv->offset, buf,
 					pin_recv->msg_size * MBOX_SLOT_SIZE);
 
 				if (pin_recv->recv_opt == MBOX_RECV_MESSAGE
@@ -592,7 +595,7 @@ static irqreturn_t mtk_mbox_isr(int irq, void *dev_id)
 					pin_recv->recv_record.pre_timestamp
 						= cpu_clock(0);
 					pin_recv->mbox_pin_cb(pin_recv->chan_id,
-					pin_recv->prdata, pin_recv->pin_buf,
+					pin_recv->prdata, buf,
 					pin_recv->msg_size * MBOX_SLOT_SIZE);
 					pin_recv->recv_record.post_timestamp
 						= cpu_clock(0);
