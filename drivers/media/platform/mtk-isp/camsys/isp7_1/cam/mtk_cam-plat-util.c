@@ -96,13 +96,3 @@ uint64_t *mtk_cam_get_timestamp_addr(void *vaddr)
 	return plat_fp->get_timestamp_addr(vaddr);
 }
 EXPORT_SYMBOL(mtk_cam_get_timestamp_addr);
-
-static int __init util_module_init(void)
-{
-	pr_info("platform util init\n");
-	return 0;
-}
-
-module_init(util_module_init);
-MODULE_DESCRIPTION("Mediatek Camsys plat util driver");
-MODULE_LICENSE("GPL v2");

@@ -4020,7 +4020,8 @@ mtk_camsys_raw_prepare_frame_done(struct mtk_raw_device *raw_dev,
 						state_req->sync_id);
 				}
 
-				if (state_req->sync_id != -1) {
+				if (IS_REACHABLE(CONFIG_VIDEO_MTK_ISP_IMGSYS) &&
+				    state_req->sync_id != -1) {
 					imgsys_cmdq_setevent(state_req->sync_id);
 					dev_dbg(cam->dev,
 						"[SWD] release DIP sync_id:%lld\n",

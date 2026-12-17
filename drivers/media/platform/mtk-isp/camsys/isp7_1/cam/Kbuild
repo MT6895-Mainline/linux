@@ -34,7 +34,10 @@ mtk-cam-isp-objs := mtk_cam.o mtk_cam-raw.o mtk_cam-pool.o mtk_cam_pm.o\
 		    mtk_cam-mraw.o\
 		    mtk_cam-timesync.o
 
-mtk-cam-plat-util-objs :=  mtk_cam-plat-util.o
+# Link the MT6895 format tables into their provider. With O=, $(src)
+# already contains the source root. A second prefix hid the tables.
+subdir-ccflags-y += -DCAMSYS_MRAW_V3
+mtk-cam-plat-util-objs := mtk_cam-plat-util.o mtk_cam-plat-mt6895.o
 
 ifeq ($(CAMSYS_TRACE_ENABLE), y)
 mtk-cam-isp-$(CONFIG_TRACING) += mtk_cam-trace.o
@@ -46,18 +49,6 @@ mtk-cam-isp-objs +=  mtk_cam-hsf.o
 
 include $(src)/mtk_csi_phy_3_0/sub_drv.mk
 
-obj-$(CONFIG_VIDEO_MTK_ISP_CAMSYS) += mtk-cam-isp.o
-obj-$(CONFIG_VIDEO_MTK_ISP_CAMSYS) += mtk-cam-plat-util.o
-
-PLATFORM_PATH = $(srctree)/$(src)
-# workaround for external build
-ifneq ($(M),)
-PLATFORM_PATH = $(src)
-endif
-
-# camsys platform module
-ifneq ($(wildcard $(PLATFORM_PATH)/mtk_cam-plat-mt6895.c),)
-subdir-ccflags-y += -DCAMSYS_MRAW_V3
-mtk-cam-plat-mt6895-objs :=  mtk_cam-plat-mt6895.o
-obj-$(CONFIG_VIDEO_MTK_ISP_CAMSYS) += mtk-cam-plat-mt6895.o
-endif
+# Built-in drivers run their initcalls in link order. The ISP needs the
+# platform formats as soon as it registers its video devices.
+obj-$(CONFIG_VIDEO_MTK_ISP_CAMSYS) += mtk-cam-plat-util.o mtk-cam-isp.o
