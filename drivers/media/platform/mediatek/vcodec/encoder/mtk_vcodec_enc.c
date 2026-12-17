@@ -257,6 +257,9 @@ static int vidioc_enum_fmt(struct v4l2_fmtdesc *f,
 		return -EINVAL;
 
 	f->pixelformat = formats[f->index].fourcc;
+	/* The VCP HEIF fourcc is private, so the V4L2 core has no name for it. */
+	if (f->pixelformat == V4L2_PIX_FMT_HEIF)
+		strscpy(f->description, "HEIF (HEVC still image)", sizeof(f->description));
 	f->flags = formats[f->index].type == MTK_FMT_ENC ?
 		V4L2_FMT_FLAG_COMPRESSED : 0;
 
