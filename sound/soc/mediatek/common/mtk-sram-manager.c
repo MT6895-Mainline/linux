@@ -4,6 +4,7 @@
  * Author: Kai Chieh Chuang <kaichieh.chuang@mediatek.com>
  */
 
+#include <linux/io.h>
 #include <linux/module.h>
 #include <linux/dma-mapping.h>
 #include <linux/of.h>
@@ -76,103 +77,63 @@ int mtk_audio_sram_init(struct device *dev,
 			struct mtk_audio_sram *sram,
 			const struct mtk_audio_sram_ops *ops)
 {
-	struct device_node *sram_node = NULL;
-	const __be32 *regaddr_p;
-	u64 regaddr64, size64;
-	int i = 0;
+	struct device_node *sram_node __free(device_node) =
+		of_find_compatible_node(NULL, NULL, "mediatek,audio_sram");
+	struct resource res;
+	void __iomem *base;
+	unsigned int i;
 	int ret;
 
-	if (!ops->set_sram_mode) {
-		dev_err(sram->dev, "%s(), ops->set_sram_mode == NULL\n",
-			__func__);
+	if (!ops->set_sram_mode)
 		return -EINVAL;
-	}
-	sram->ops.set_sram_mode = ops->set_sram_mode;
+	if (!sram_node)
+		return dev_err_probe(dev, -ENODEV, "missing audio SRAM node\n");
+
+	ret = of_address_to_resource(sram_node, 0, &res);
+	if (ret)
+		return dev_err_probe(dev, ret, "invalid audio SRAM resource\n");
+
+	/*
+	 * ALSA accesses PCM samples with normal memory operations, including
+	 * memset() on drain. Device memory faults on arm64 for some of these
+	 * accesses. Match the write-combined userspace PCM mapping.
+	 */
+	base = devm_ioremap_resource_wc(dev, &res);
+	if (IS_ERR(base))
+		return PTR_ERR(base);
 
 	sram->dev = dev;
+	sram->ops.set_sram_mode = ops->set_sram_mode;
 	spin_lock_init(&sram->lock);
+	sram->virt_addr = (void __force *)base;
+	sram->phys_addr = res.start;
+	sram->size = resource_size(&res);
 
-	/* parse info from device tree */
-	sram_node = of_find_compatible_node(NULL, NULL,
-					    "mediatek,audio_sram");
+	ret = of_property_read_u32(sram_node, "prefer_mode", &sram->prefer_mode);
+	if (ret || sram->prefer_mode >= MTK_AUDIO_SRAM_MODE_NUM)
+		return dev_err_probe(dev, -EINVAL, "invalid audio SRAM mode\n");
 
-	if (sram_node == NULL) {
-		dev_err(sram->dev, "%s(), sram_node == NULL\n", __func__);
-		goto of_error;
-	}
-
-	/* iomap sram address */
-	sram->virt_addr = of_iomap(sram_node, 0);
-	if (sram->virt_addr == NULL) {
-		dev_err(sram->dev, "%s(), sram->virt_addr == NULL\n", __func__);
-		goto of_error;
-	}
-
-	/* get physical address, size */
-	regaddr_p = of_get_address(sram_node, 0, &size64, NULL);
-	if (!regaddr_p) {
-		dev_err(sram->dev, "%s(), get sram address fail\n", __func__);
-		goto of_error;
-	}
-
-	regaddr64 = of_translate_address(sram_node, regaddr_p);
-
-	sram->phys_addr = (dma_addr_t)regaddr64;
-	sram->size = (unsigned int)size64;
-
-	/* get prefer sram mode, mode size */
-	ret = of_property_read_u32(sram_node,
-				   "prefer_mode", &sram->prefer_mode);
-	if (ret) {
-		dev_err(sram->dev, "%s(), get prefer_mode fail\n", __func__);
-		goto of_error;
-	}
-
-	ret = of_property_read_u32_array(sram_node, "mode_size",
-					 sram->mode_size,
+	ret = of_property_read_u32_array(sram_node, "mode_size", sram->mode_size,
 					 MTK_AUDIO_SRAM_MODE_NUM);
-	if (ret) {
-		dev_err(sram->dev, "%s(), get mode_size fail, ret %d\n",
-			__func__, ret);
-		goto of_error;
-	}
+	if (ret)
+		return dev_err_probe(dev, ret, "missing audio SRAM mode sizes\n");
 
+	ret = of_property_read_u32(sram_node, "block_size", &sram->block_size);
+	if (ret || !sram->block_size || sram->block_size > sram->size)
+		return dev_err_probe(dev, -EINVAL, "invalid audio SRAM block size\n");
 
-	/* get block size */
-	ret = of_property_read_u32(sram_node,
-				   "block_size", &sram->block_size);
-	if (ret) {
-		dev_err(sram->dev, "%s(), get block_size fail\n", __func__);
-		goto of_error;
-	}
-
-	sram->block_num = (sram->size / sram->block_size);
-
-	of_node_put(sram_node);
-
-	dev_info(sram->dev, "%s(), size %d, block_size %d, block_num %d, virt_addr %p, phys_addr %pad\n",
-		 __func__,
-		 sram->size, sram->block_size, sram->block_num,
-		 sram->virt_addr, &sram->phys_addr);
-	dev_info(sram->dev, "%s(), prefer_mode %d, mode_size[0] 0x%x, mode_size[1] 0x%x\n",
-		 __func__,
-		 sram->prefer_mode, sram->mode_size[0], sram->mode_size[1]);
-
-	/* Dynamic allocate sram blocks according to block_num */
-	sram->blocks = devm_kcalloc(sram->dev,
-				    sram->block_num,
-				    sizeof(struct mtk_audio_sram_block),
+	sram->block_num = sram->size / sram->block_size;
+	sram->blocks = devm_kcalloc(dev, sram->block_num, sizeof(*sram->blocks),
 				    GFP_KERNEL);
+	if (!sram->blocks)
+		return -ENOMEM;
 
-	for (i = 0; i < sram->block_num ; i++) {
-		sram->blocks[i].valid = true;
+	for (i = 0; i < sram->block_num; i++) {
+		unsigned int offset = i * sram->block_size;
+
 		sram->blocks[i].size = sram->block_size;
-		sram->blocks[i].user = NULL;
-		sram->blocks[i].phys_addr = sram->phys_addr +
-						(sram->block_size *
-						(dma_addr_t)i);
-		sram->blocks[i].virt_addr = (void *)((char *)sram->virt_addr +
-						     (sram->block_size * i));
+		sram->blocks[i].phys_addr = sram->phys_addr + offset;
+		sram->blocks[i].virt_addr = sram->virt_addr + offset;
 	}
 
 	/* init for normal mode or compact mode */
@@ -180,9 +141,6 @@ int mtk_audio_sram_init(struct device *dev,
 	mtk_audio_sram_update_block_valid(sram, sram->sram_mode);
 
 	return 0;
-of_error:
-	of_node_put(sram_node);
-	return -ENODEV;
 }
 EXPORT_SYMBOL_GPL(mtk_audio_sram_init);
 
