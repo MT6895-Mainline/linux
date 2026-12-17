@@ -10,6 +10,7 @@
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-fwnode.h>
 
+#include "mtk_cam_pm.h"
 #include "mtk_cam-seninf-def.h"
 #include "imgsensor-user.h"
 #include "mtk_cam-seninf-regs.h"
@@ -99,10 +100,6 @@ struct seninf_core {
 	void __iomem *reg_ana;
 	int refcnt;
 
-	/* CCU control flow */
-	phandle rproc_ccu_phandle;
-	struct rproc *rproc_ccu_handle;
-
 	/* platform properties */
 	int cphy_settle_delay_dt;
 	int dphy_settle_delay_dt;
@@ -146,6 +143,7 @@ struct seninf_ctx {
 	struct media_pad pads[PAD_MAXCNT];
 	struct v4l2_subdev_format fmt[PAD_MAXCNT];
 	struct seninf_core *core;
+	struct mtk_cam_ccu ccu;
 	struct list_head list;
 
 	int port;

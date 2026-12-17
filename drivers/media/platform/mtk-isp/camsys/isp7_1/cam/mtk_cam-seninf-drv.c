@@ -1293,67 +1293,6 @@ static int debug_err_detect_initialize(struct seninf_ctx *ctx)
 	return 0;
 }
 
-static int mtk_senif_get_ccu_phandle(struct seninf_core *core)
-{
-	struct device *dev = core->dev;
-	struct device_node *node;
-	int ret = 0;
-
-	node = of_find_compatible_node(NULL, NULL, "mediatek,camera_fsync_ccu");
-	if (node == NULL) {
-		dev_info(dev, "of_find mediatek,camera_fsync_ccu fail\n");
-		ret = PTR_ERR(node);
-		goto out;
-	}
-
-	ret = of_property_read_u32(node, "mediatek,ccu_rproc",
-				   &core->rproc_ccu_phandle);
-	if (ret) {
-		dev_info(dev, "fail to get rproc_ccu_phandle:%d\n", ret);
-		ret = -EINVAL;
-		goto out;
-	}
-
-out:
-	return ret;
-}
-
-static int mtk_senif_power_ctrl_ccu(struct seninf_core *core, int on_off)
-{
-	int ret;
-
-	if (on_off) {
-		ret = mtk_senif_get_ccu_phandle(core);
-		if (ret)
-			goto out;
-		core->rproc_ccu_handle = rproc_get_by_phandle(core->rproc_ccu_phandle);
-		if (core->rproc_ccu_handle == NULL) {
-			dev_info(core->dev, "Get ccu handle fail\n");
-			ret = PTR_ERR(core->rproc_ccu_handle);
-			goto out;
-		}
-
-		ret = rproc_boot(core->rproc_ccu_handle);
-		if (ret)
-			dev_info(core->dev, "boot ccu rproc fail\n");
-
-		if (!IS_ERR_OR_NULL(core->dfs.reg))
-			regulator_enable(core->dfs.reg);
-	} else {
-		if (!IS_ERR_OR_NULL(core->dfs.reg) &&
-		    regulator_is_enabled(core->dfs.reg))
-			regulator_disable(core->dfs.reg);
-
-		if (core->rproc_ccu_handle) {
-			rproc_shutdown(core->rproc_ccu_handle);
-			ret = 0;
-		} else
-			ret = -EINVAL;
-	}
-out:
-	return ret;
-}
-
 static int seninf_s_stream(struct v4l2_subdev *sd, int enable)
 {
 #ifdef SENSOR_SECURE_MTEE_SUPPORT
@@ -1408,12 +1347,16 @@ static int seninf_s_stream(struct v4l2_subdev *sd, int enable)
 					ctx->sensor_pad_idx, &ctx->buffered_pixel_rate);
 
 		get_customized_pixel_rate(ctx, ctx->sensor_sd, &ctx->customized_pixel_rate);
-		mtk_senif_power_ctrl_ccu(core, 1);
-		ret = pm_runtime_get_sync(ctx->dev);
+		ret = mtk_cam_ccu_start(&ctx->ccu, "mediatek,camera_fsync_ccu",
+					core->dfs.reg);
+		if (ret) {
+			dev_err(ctx->dev, "failed to start SENINF CCU: %d\n", ret);
+			return ret;
+		}
+
+		ret = pm_runtime_resume_and_get(ctx->dev);
 		if (ret < 0) {
-			dev_info(ctx->dev, "%s pm_runtime_get_sync ret %d\n", __func__, ret);
-			pm_runtime_put_noidle(ctx->dev);
-			mtk_senif_power_ctrl_ccu(core, 0);
+			mtk_cam_ccu_stop(&ctx->ccu);
 			return ret;
 		}
 
@@ -1421,7 +1364,7 @@ static int seninf_s_stream(struct v4l2_subdev *sd, int enable)
 		ret = config_hw(ctx);
 		if (ret) {
 			dev_info(ctx->dev, "config_seninf_hw ret %d\n", ret);
-			return ret;
+			goto power_down;
 		}
 
 		notify_fsync_cammux_usage(ctx);
@@ -1433,7 +1376,7 @@ static int seninf_s_stream(struct v4l2_subdev *sd, int enable)
 		ret = v4l2_subdev_call(ctx->sensor_sd, video, s_stream, 1);
 		if (ret) {
 			dev_info(ctx->dev, "sensor stream-on ret %d\n", ret);
-			return  ret;
+			goto power_down;
 		}
 #ifdef SENINF_UT_DUMP
 		g_seninf_ops->_debug(ctx);
@@ -1455,13 +1398,16 @@ static int seninf_s_stream(struct v4l2_subdev *sd, int enable)
 			ctx->is_secure = 0;
 		}
 #endif
+power_down:
 		g_seninf_ops->_set_idle(ctx);
 		mtk_cam_seninf_release_mux(ctx);
 		seninf_dfs_set(ctx, 0);
 		g_seninf_ops->_poweroff(ctx);
 		ctx->dbg_last_dump_req = 0;
 		pm_runtime_put_sync(ctx->dev);
-		mtk_senif_power_ctrl_ccu(core, 0);
+		mtk_cam_ccu_stop(&ctx->ccu);
+		if (ret)
+			return ret;
 	}
 
 	ctx->streaming = enable;

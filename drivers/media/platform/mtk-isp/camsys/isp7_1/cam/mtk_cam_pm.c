@@ -8,6 +8,8 @@
 #include <linux/of_address.h>
 #include <linux/of_platform.h>
 #include <linux/pm_runtime.h>
+#include <linux/regulator/consumer.h>
+#include <linux/remoteproc.h>
 #include <soc/mediatek/smi.h>
 #include <linux/slab.h>
 #include <linux/module.h>
@@ -22,6 +24,68 @@
 #define LARB_ID_14  14
 #define LARB_ID_25  25
 #define LARB_ID_26  26
+
+int mtk_cam_ccu_start(struct mtk_cam_ccu *ccu, const char *compatible,
+		      struct regulator *supply)
+{
+	struct device_node *np;
+	struct rproc *rproc;
+	phandle id;
+	int ret;
+
+	if (ccu->rproc)
+		return -EBUSY;
+
+	/* A board can use the ISP or SENINF without a camera CCU. */
+	np = of_find_compatible_node(NULL, NULL, compatible);
+	if (!of_device_is_available(np)) {
+		of_node_put(np);
+		return 0;
+	}
+
+	ret = of_property_read_u32(np, "mediatek,ccu_rproc", &id);
+	of_node_put(np);
+	if (ret)
+		return ret;
+
+	rproc = rproc_get_by_phandle(id);
+	if (!rproc)
+		return -ENODEV;
+
+	ret = rproc_boot(rproc);
+	if (ret)
+		goto put_rproc;
+
+	if (!IS_ERR_OR_NULL(supply)) {
+		ret = regulator_enable(supply);
+		if (ret) {
+			rproc_shutdown(rproc);
+			goto put_rproc;
+		}
+		ccu->supply = supply;
+	}
+	ccu->rproc = rproc;
+	return 0;
+
+put_rproc:
+	rproc_put(rproc);
+	return ret;
+}
+
+void mtk_cam_ccu_stop(struct mtk_cam_ccu *ccu)
+{
+	if (!ccu->rproc)
+		return;
+
+	/* A shared rail can be enabled by another consumer. */
+	if (ccu->supply) {
+		regulator_disable(ccu->supply);
+		ccu->supply = NULL;
+	}
+	rproc_shutdown(ccu->rproc);
+	rproc_put(ccu->rproc);
+	ccu->rproc = NULL;
+}
 
 struct mtk_cam_larb_device {
 	unsigned int	larb_id;

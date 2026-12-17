@@ -8,6 +8,18 @@
 #ifndef _MTK_CAM_PM_H_
 #define _MTK_CAM_PM_H_
 
+/* A successful CCU start owns one remoteproc reference and, optionally,
+ * one regulator vote. The ISP and each SENINF port own separate votes.
+ */
+struct mtk_cam_ccu {
+	struct rproc *rproc;
+	struct regulator *supply;
+};
+
+int mtk_cam_ccu_start(struct mtk_cam_ccu *ccu, const char *compatible,
+		      struct regulator *supply);
+void mtk_cam_ccu_stop(struct mtk_cam_ccu *ccu);
+
 enum CAMSYS_LARB_IDX {
 	CAMSYS_LARB_13 = 0,
 	CAMSYS_LARB_14,
