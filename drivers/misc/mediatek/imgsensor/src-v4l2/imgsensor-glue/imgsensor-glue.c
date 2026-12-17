@@ -77,4 +77,5 @@ static void __exit external_sensor_drv_exit(void)
 late_initcall(external_sensor_drv_init);
 module_exit(external_sensor_drv_exit);
 
+MODULE_DESCRIPTION("MediaTek external camera sensor registry");
 MODULE_LICENSE("GPL v2");

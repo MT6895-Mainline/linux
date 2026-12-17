@@ -125,25 +125,25 @@ static int set_mclk(struct adaptor_ctx *ctx, void *data, int val)
 	mclk = ctx->clk[CLK_MCLK];
 	mclk_src = get_clk_by_freq(ctx, val);
 
+	if (!mclk_src)
+		return -EINVAL;
+
 	ret = clk_prepare_enable(mclk);
-	if (ret) {
-		dev_err(ctx->dev, "failed to enable mclk\n");
+	if (ret)
 		return ret;
-	}
 
 	ret = clk_prepare_enable(mclk_src);
-	if (ret) {
-		dev_err(ctx->dev, "failed to enable mclk_src\n");
-		return ret;
-	}
+	if (ret)
+		goto disable_mclk;
 
 	ret = clk_set_parent(mclk, mclk_src);
-	if (ret) {
-		dev_err(ctx->dev, "failed to set mclk's parent\n");
-		return ret;
-	}
+	if (!ret)
+		return 0;
 
-	return 0;
+	clk_disable_unprepare(mclk_src);
+disable_mclk:
+	clk_disable_unprepare(mclk);
+	return ret;
 }
 
 static int unset_mclk(struct adaptor_ctx *ctx, void *data, int val)
@@ -161,60 +161,29 @@ static int unset_mclk(struct adaptor_ctx *ctx, void *data, int val)
 
 static int set_reg(struct adaptor_ctx *ctx, void *data, int val)
 {
-	unsigned long long ret, idx;
-	struct regulator *reg;
-
-	idx = (unsigned long long)data;
-	reg = ctx->regulator[idx];
+	struct regulator *reg = ctx->regulator[(unsigned long)data];
+	int ret;
 
 	ret = regulator_set_voltage(reg, val, val);
-	if (ret) {
-		dev_dbg(ctx->dev, "failed to set voltage %s %d\n",
-				reg_names[idx], val);
-	}
-
-	ret = regulator_enable(reg);
-	if (ret) {
-		dev_dbg(ctx->dev, "failed to enable %s\n",
-				reg_names[idx]);
+	if (ret)
 		return ret;
-	}
 
-	return 0;
+	return regulator_enable(reg);
 }
 
 static int unset_reg(struct adaptor_ctx *ctx, void *data, int val)
 {
-	unsigned long long ret, idx;
-	struct regulator *reg;
-
-	idx = (unsigned long long)data;
-	reg = ctx->regulator[idx];
-
-	ret = regulator_disable(reg);
-	if (ret) {
-		dev_dbg(ctx->dev, "failed to disable %s\n",
-				reg_names[idx]);
-		return ret;
-	}
-
-	return 0;
+	return regulator_disable(ctx->regulator[(unsigned long)data]);
 }
 
 static int set_state(struct adaptor_ctx *ctx, void *data, int val)
 {
-	unsigned long long ret, idx, x;
+	unsigned long index = (unsigned long)data + val;
 
-	idx = (unsigned long long)data;
-	x = idx + val;
+	if (index >= STATE_MAXCNT || !ctx->state[index])
+		return -EINVAL;
 
-	ret = pinctrl_select_state(ctx->pinctrl, ctx->state[x]);
-	if (ret < 0) {
-		dev_err(ctx->dev, "fail to select %s\n", state_names[x]);
-		return ret;
-	}
-
-	return 0;
+	return pinctrl_select_state(ctx->pinctrl, ctx->state[index]);
 }
 
 static int unset_state(struct adaptor_ctx *ctx, void *data, int val)
@@ -251,8 +220,10 @@ static int reinit_pinctrl(struct adaptor_ctx *ctx)
 	/* pinctrl */
 	ctx->pinctrl = devm_pinctrl_get(dev);
 	if (IS_ERR(ctx->pinctrl)) {
-		dev_err(dev, "fail to get pinctrl\n");
-		return PTR_ERR(ctx->pinctrl);
+		int ret = PTR_ERR(ctx->pinctrl);
+
+		ctx->pinctrl = NULL;
+		return ret;
 	}
 
 	/* pinctrl states */
@@ -268,59 +239,98 @@ static int reinit_pinctrl(struct adaptor_ctx *ctx)
 	return 0;
 }
 
-int do_hw_power_on(struct adaptor_ctx *ctx)
+/* Unwind only completed steps, in reverse order. */
+static void power_down_steps(struct adaptor_ctx *ctx, int count)
 {
-	int i;
-	const struct subdrv_pw_seq_entry *ent;
 	struct adaptor_hw_ops *op;
 
-	if (ctx->sensor_ws)
-		__pm_stay_awake(ctx->sensor_ws);
-	else
-		dev_dbg(ctx->dev, "%s fail to __pm_stay_awake\n",
-			__func__);
+	while (count) {
+		const struct subdrv_pw_seq_entry *ent = &ctx->subdrv->pw_seq[--count];
 
-	/* may be released for mipi switch */
-	if (!ctx->pinctrl)
-		reinit_pinctrl(ctx);
+#ifdef __XIAOMI_CAMERA__
+		if (ent->id == HW_ID_AFVDD && ctx->is_reset)
+			continue;
+#endif
+		op = &ctx->hw_ops[ent->id];
+		if (!op->unset)
+			continue;
+		op->unset(ctx, op->data, ent->val);
+#ifdef __XIAOMI_CAMERA__
+		if (ent->delay)
+			mdelay(ent->delay);
+#endif
+	}
 
 	op = &ctx->hw_ops[HW_ID_MIPI_SWITCH];
-	if (op->set)
-		op->set(ctx, op->data, 0);
+	if (op->unset)
+		op->unset(ctx, op->data, 0);
 
-	for (i = 0; i < ctx->subdrv->pw_seq_cnt; i++) {
-		ent = &ctx->subdrv->pw_seq[i];
-		op = &ctx->hw_ops[ent->id];
+	/* Other sensors can now use the shared MIPI switch pins. */
+	if (ctx->state[STATE_MIPI_SWITCH_ON] || ctx->state[STATE_MIPI_SWITCH_OFF]) {
+		devm_pinctrl_put(ctx->pinctrl);
+		ctx->pinctrl = NULL;
+	}
+	if (ctx->sensor_ws)
+		__pm_relax(ctx->sensor_ws);
+}
+
+static int do_hw_power_on(struct adaptor_ctx *ctx)
+{
+	struct adaptor_hw_ops *op;
+	int i = 0, ret;
+
+	if (!ctx->pinctrl) {
+		ret = reinit_pinctrl(ctx);
+		if (ret)
+			return ret;
+	}
+	if (ctx->sensor_ws)
+		__pm_stay_awake(ctx->sensor_ws);
+
+	op = &ctx->hw_ops[HW_ID_MIPI_SWITCH];
+	if (op->set) {
+		ret = op->set(ctx, op->data, 0);
+		if (ret)
+			goto unwind;
+	}
+
+	for (; i < ctx->subdrv->pw_seq_cnt; i++) {
+		const struct subdrv_pw_seq_entry *ent = &ctx->subdrv->pw_seq[i];
+
 #ifdef __XIAOMI_CAMERA__
-		if ((ent->id == HW_ID_AFVDD) && ctx->is_reset == 1) {
-			dev_info(ctx->dev, "%s skip power on for AF\n", __func__);
+		if (ent->id == HW_ID_AFVDD && ctx->is_reset)
 			continue;
-		}
 #endif
-		if (!op->set) {
-			dev_dbg(ctx->dev, "cannot set comp %d val %d\n",
-				ent->id, ent->val);
+		op = &ctx->hw_ops[ent->id];
+		if (!op->set)
 			continue;
+		ret = op->set(ctx, op->data, ent->val);
+		if (ret) {
+			dev_err(ctx->dev, "power step %d (id %d) failed: %d\n",
+				i, ent->id, ret);
+			goto unwind;
 		}
-		op->set(ctx, op->data, ent->val);
-		dev_err(ctx->dev, "[%s] op->data =%d, ent->val = %d", __func__,op->data,ent->val);
 		if (ent->delay)
 			mdelay(ent->delay);
 	}
-
-	if (ctx->subdrv->ops->power_on)
-		subdrv_call(ctx, power_on, NULL);
-
-	//dev_dbg(ctx->dev, "%s\n", __func__);
-
+	if (ctx->subdrv->ops->power_on) {
+		ret = subdrv_call(ctx, power_on, NULL);
+		if (ret)
+			goto unwind;
+	}
 	return 0;
+
+unwind:
+	power_down_steps(ctx, i);
+	return ret < 0 ? ret : -EIO;
 }
 
 int adaptor_hw_power_on(struct adaptor_ctx *ctx)
 {
+	int ret;
+
 #if (defined(MATISSE_CAM) || defined(RUBENS_CAM))
 	/* set mt6319_7 forcePWM mode when macro power on */
-	int ret;
 	dev_info(ctx->dev, "%s get subdrv id = %d\n", __func__, ctx->subdrv->id);
 	if (ctx->subdrv->id == 736) {
 		ret = mtk_set_mt6319_7_vbuck1_4_pwm_mode(ctx, true);
@@ -331,68 +341,25 @@ int adaptor_hw_power_on(struct adaptor_ctx *ctx)
 #endif
 
 #ifndef IMGSENSOR_USE_PM_FRAMEWORK
-	dev_dbg(ctx->dev, "%s power ref cnt = %d\n", __func__, ctx->power_refcnt);
-	ctx->power_refcnt++;
-	if (ctx->power_refcnt > 1) {
-		dev_dbg(ctx->dev, "%s already powered, cnt = %d\n", __func__, ctx->power_refcnt);
+	if (ctx->power_refcnt) {
+		ctx->power_refcnt++;
 		return 0;
 	}
 #endif
-	return do_hw_power_on(ctx);
+	ret = do_hw_power_on(ctx);
+#ifndef IMGSENSOR_USE_PM_FRAMEWORK
+	if (!ret)
+		ctx->power_refcnt = 1;
+#endif
+	return ret;
 }
 
-int do_hw_power_off(struct adaptor_ctx *ctx)
+static void do_hw_power_off(struct adaptor_ctx *ctx)
 {
-	int i;
-	const struct subdrv_pw_seq_entry *ent;
-	struct adaptor_hw_ops *op;
-
-	/* call subdrv close function before pwr off */
 	subdrv_call(ctx, close);
-
 	if (ctx->subdrv->ops->power_off)
 		subdrv_call(ctx, power_off, NULL);
-
-	for (i = ctx->subdrv->pw_seq_cnt - 1; i >= 0; i--) {
-		ent = &ctx->subdrv->pw_seq[i];
-		op = &ctx->hw_ops[ent->id];
-#ifdef __XIAOMI_CAMERA__
-		if ((ent->id == HW_ID_AFVDD) && ctx->is_reset == 1) {
-			dev_info(ctx->dev, "%s skip power off for AF\n", __func__);
-			continue;
-		}
-#endif
-		if (!op->unset)
-			continue;
-		op->unset(ctx, op->data, ent->val);
-		dev_err(ctx->dev, "[%s] op->data =%d, ent->val = %d", __func__,op->data,ent->val);
-#ifdef __XIAOMI_CAMERA__
-		if (ent->delay)
-			mdelay(ent->delay);
-#endif
-		//msleep(ent->delay);
-	}
-
-	op = &ctx->hw_ops[HW_ID_MIPI_SWITCH];
-	if (op->unset)
-		op->unset(ctx, op->data, 0);
-
-	/* the pins of mipi switch are shared. free it for another users */
-	if (ctx->state[STATE_MIPI_SWITCH_ON] ||
-		ctx->state[STATE_MIPI_SWITCH_OFF]) {
-		devm_pinctrl_put(ctx->pinctrl);
-		ctx->pinctrl = NULL;
-	}
-
-	if (ctx->sensor_ws)
-		__pm_relax(ctx->sensor_ws);
-	else
-		dev_dbg(ctx->dev, "%s fail to __pm_relax\n",
-			__func__);
-
-	//dev_dbg(ctx->dev, "%s\n", __func__);
-	return 0;
-
+	power_down_steps(ctx, ctx->subdrv->pw_seq_cnt);
 }
 
 int adaptor_hw_power_off(struct adaptor_ctx *ctx)
@@ -425,7 +392,8 @@ int adaptor_hw_power_off(struct adaptor_ctx *ctx)
 	ctx->power_refcnt = 0;
 	ctx->is_sensor_inited = 0;
 #endif
-	return do_hw_power_off(ctx);
+	do_hw_power_off(ctx);
+	return 0;
 }
 
 int adaptor_hw_init(struct adaptor_ctx *ctx)
@@ -437,6 +405,8 @@ int adaptor_hw_init(struct adaptor_ctx *ctx)
 	for (i = 0; i < CLK_MAXCNT; i++) {
 		ctx->clk[i] = devm_clk_get(dev, clk_names[i]);
 		if (IS_ERR(ctx->clk[i])) {
+			if (PTR_ERR(ctx->clk[i]) == -EPROBE_DEFER)
+				return -EPROBE_DEFER;
 			ctx->clk[i] = NULL;
 			dev_dbg(dev, "no clk %s\n", clk_names[i]);
 		}
@@ -447,6 +417,9 @@ int adaptor_hw_init(struct adaptor_ctx *ctx)
 		ctx->regulator[i] = devm_regulator_get_optional(
 				dev, reg_names[i]);
 		if (IS_ERR(ctx->regulator[i])) {
+			/* A modular camera PMIC may still be registering its rails. */
+			if (PTR_ERR(ctx->regulator[i]) == -EPROBE_DEFER)
+				return -EPROBE_DEFER;
 			ctx->regulator[i] = NULL;
 			dev_dbg(dev, "no reg %s\n", reg_names[i]);
 		}
@@ -455,8 +428,10 @@ int adaptor_hw_init(struct adaptor_ctx *ctx)
 	/* pinctrl */
 	ctx->pinctrl = devm_pinctrl_get(dev);
 	if (IS_ERR(ctx->pinctrl)) {
-		dev_err(dev, "fail to get pinctrl\n");
-		return PTR_ERR(ctx->pinctrl);
+		int ret = PTR_ERR(ctx->pinctrl);
+
+		ctx->pinctrl = NULL;
+		return ret;
 	}
 
 	/* pinctrl states */
@@ -546,6 +521,8 @@ int adaptor_hw_init(struct adaptor_ctx *ctx)
 
 int adaptor_hw_sensor_reset(struct adaptor_ctx *ctx)
 {
+	int ret;
+
 	dev_info(ctx->dev, "%s %d|%d|%d\n",
 		__func__,
 		ctx->is_streaming,
@@ -561,12 +538,16 @@ int adaptor_hw_sensor_reset(struct adaptor_ctx *ctx)
 		ctx->is_reset = 1;
 #endif
 		do_hw_power_off(ctx);
-		do_hw_power_on(ctx);
+		ret = do_hw_power_on(ctx);
 #ifdef __XIAOMI_CAMERA__
 		ctx->is_reset = 0;
 #endif
-
-		return 0;
+		if (ret) {
+			ctx->power_refcnt = 0;
+			ctx->is_sensor_inited = 0;
+			ctx->is_streaming = 0;
+		}
+		return ret;
 	}
 	dev_info(ctx->dev, "%s skip to reset due to either integration or else\n",
 		__func__);

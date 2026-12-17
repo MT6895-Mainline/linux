@@ -28,7 +28,10 @@
  * get timestamp by using bellow method
  * e.g. CCU / N3D / TSREC / etc.
  */
+/* Rubens CAMSV capture has no CCU remote processor. */
+#ifndef CONFIG_XIAOMI_RUBENS
 #define USING_CCU
+#endif
 #ifdef USING_CCU
 /*
  * delay power ON/OFF and operate CCU to fs_set_sync()

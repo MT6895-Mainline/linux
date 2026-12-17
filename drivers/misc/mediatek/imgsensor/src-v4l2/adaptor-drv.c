@@ -226,18 +226,20 @@ static int init_sensor_mode(struct adaptor_ctx *ctx)
 	return 0;
 }
 
-static void control_sensor(struct adaptor_ctx *ctx)
+static int control_sensor(struct adaptor_ctx *ctx)
 {
-	MSDK_SENSOR_EXPOSURE_WINDOW_STRUCT image_window;
-	MSDK_SENSOR_CONFIG_STRUCT sensor_config_data;
+	MSDK_SENSOR_EXPOSURE_WINDOW_STRUCT image_window = {};
+	MSDK_SENSOR_CONFIG_STRUCT sensor_config_data = {};
+	int ret;
 
 	if (!ctx->is_streaming) {
-		subdrv_call(ctx, control,
-				ctx->cur_mode->id,
-				&image_window,
-				&sensor_config_data);
+		ret = subdrv_call(ctx, control, ctx->cur_mode->id,
+				  &image_window, &sensor_config_data);
+		if (ret)
+			return ret < 0 ? ret : -EINVAL;
 	}
 	restore_ae_ctrl(ctx);
+	return 0;
 }
 
 static int set_sensor_mode(struct adaptor_ctx *ctx,
@@ -347,7 +349,9 @@ static int search_sensor(struct adaptor_ctx *ctx)
 
 		ctx->subdrv = subdrvs[i];
 		ctx->subctx.i2c_client = ctx->i2c_client;
-		adaptor_hw_power_on(ctx);
+		ret = adaptor_hw_power_on(ctx);
+		if (ret)
+			return ret;
 		ret = subdrv_call(ctx, get_id, &sensor_id);
 		adaptor_hw_power_off(ctx);
 		if (!ret) {
@@ -362,35 +366,49 @@ static int search_sensor(struct adaptor_ctx *ctx)
 	return -EIO;
 }
 
+static int imgsensor_power_get(struct adaptor_ctx *ctx)
+{
+#ifdef IMGSENSOR_USE_PM_FRAMEWORK
+	return pm_runtime_resume_and_get(ctx->dev);
+#else
+	return adaptor_hw_power_on(ctx);
+#endif
+}
+
+static void imgsensor_power_put(struct adaptor_ctx *ctx)
+{
+#ifdef IMGSENSOR_USE_PM_FRAMEWORK
+	pm_runtime_put(ctx->dev);
+#else
+	adaptor_hw_power_off(ctx);
+#endif
+}
+
 static int imgsensor_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
 	struct adaptor_ctx *ctx = to_ctx(sd);
 	struct v4l2_mbus_framefmt *try_fmt =
 		v4l2_subdev_state_get_format(fh->state, 0);
+#ifdef POWERON_ONCE_OPENED
+	int ret;
+#endif
 
-	mutex_lock(&ctx->mutex);
-
+	guard(mutex)(&ctx->mutex);
+#ifdef POWERON_ONCE_OPENED
+	ret = imgsensor_power_get(ctx);
+	if (ret)
+		return ret;
+	ret = adaptor_sensor_init(ctx);
+	if (ret) {
+		imgsensor_power_put(ctx);
+		return ret;
+	}
+#endif
 	ctx->open_refcnt++;
-
-	/* Initialize try_fmt */
 	try_fmt->width = ctx->cur_mode->width;
 	try_fmt->height = ctx->cur_mode->height;
 	try_fmt->code = ctx->fmt_code;
 	try_fmt->field = V4L2_FIELD_NONE;
-
-#ifdef POWERON_ONCE_OPENED
-#ifdef IMGSENSOR_USE_PM_FRAMEWORK
-	dev_info(ctx->dev, "%s use IMGSENSOR_USE_PM_FRAMEWORK\n", __func__);
-	pm_runtime_get_sync(ctx->dev);
-#else
-	dev_info(ctx->dev, "%s use self ref cnt\n", __func__);
-	adaptor_hw_power_on(ctx);
-#endif
-
-	adaptor_sensor_init(ctx);
-#endif
-
-	mutex_unlock(&ctx->mutex);
 
 	return 0;
 }
@@ -398,28 +416,18 @@ static int imgsensor_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 static int imgsensor_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
 	struct adaptor_ctx *ctx = to_ctx(sd);
-	int i;
 
-	mutex_lock(&ctx->mutex);
-
+	guard(mutex)(&ctx->mutex);
 #ifdef POWERON_ONCE_OPENED
-#ifdef IMGSENSOR_USE_PM_FRAMEWORK
-	dev_info(ctx->dev, "%s use IMGSENSOR_USE_PM_FRAMEWORK\n", __func__);
-	pm_runtime_put(ctx->dev);
-#else
-	dev_info(ctx->dev, "%s use self ref cnt\n", __func__);
-	adaptor_hw_power_off(ctx);
+	imgsensor_power_put(ctx);
 #endif
-#endif
+	/* An active CAMSV stream owns a reference independently of open fds. */
+	if (!--ctx->open_refcnt) {
+		int keep = ctx->camsv_only && ctx->is_streaming;
 
-	ctx->open_refcnt--;
-	if (ctx->open_refcnt <= 0) {
-		for (i = 0; ctx->power_refcnt; i++)
+		while (ctx->power_refcnt > keep)
 			adaptor_hw_power_off(ctx);
-		ctx->open_refcnt = 0;
 	}
-
-	mutex_unlock(&ctx->mutex);
 
 	return 0;
 }
@@ -439,19 +447,16 @@ static int imgsensor_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
  * The sensor nodes cannot see the master property directly, so look it up on
  * the camsys node once and cache the answer.
  */
-static bool adaptor_camsv_only(struct adaptor_ctx *ctx)
+static bool adaptor_camsv_only(void)
 {
 	struct device_node *np;
+	bool direct;
 
-	if (!ctx->camsv_only_valid) {
-		np = of_find_compatible_node(NULL, NULL, "mediatek,camisp");
-		ctx->camsv_only = np &&
-			of_property_read_bool(np, "mediatek,camsv-only");
-		of_node_put(np);
-		ctx->camsv_only_valid = 1;
-	}
+	np = of_find_compatible_node(NULL, NULL, "mediatek,camisp");
+	direct = of_property_read_bool(np, "mediatek,camsv-only");
+	of_node_put(np);
 
-	return ctx->camsv_only;
+	return direct;
 }
 
 static int imgsensor_enum_mbus_code(struct v4l2_subdev *sd,
@@ -465,7 +470,7 @@ static int imgsensor_enum_mbus_code(struct v4l2_subdev *sd,
 	 * sensor modes share one Bayer order; mode selection still works by
 	 * size through s_fmt().
 	 */
-	if (adaptor_camsv_only(ctx)) {
+	if (ctx->camsv_only) {
 		if (code->index > 0)
 			return -EINVAL;
 
@@ -552,7 +557,7 @@ static void update_pad_format(struct adaptor_ctx *ctx,
 {
 	fmt->format.width = mode->width;
 	fmt->format.height = mode->height;
-	fmt->format.code = adaptor_camsv_only(ctx) ? ctx->fmt_code :
+	fmt->format.code = ctx->camsv_only ? ctx->fmt_code :
 		to_mtk_ext_fmt_code(ctx->fmt_code, mode->id);
 	fmt->format.field = V4L2_FIELD_NONE;
 }
@@ -593,7 +598,7 @@ static int imgsensor_set_pad_format(struct v4l2_subdev *sd,
 	struct v4l2_mbus_framefmt *framefmt;
 	int sensor_mode_id = 0;
 
-	mutex_lock(&ctx->mutex);
+	guard(mutex)(&ctx->mutex);
 
 	/* Only one raw bayer order is supported */
 	set_std_parts_fmt_code(fmt->format.code, ctx->fmt_code);
@@ -620,11 +625,16 @@ static int imgsensor_set_pad_format(struct v4l2_subdev *sd,
 		ctx->try_format_mode = mode;
 	} else {
 #ifndef POWERON_ONCE_OPENED
-		adaptor_sensor_init(ctx);
+		/* Direct capture powers the sensor only while streaming. */
+		if (!ctx->camsv_only && ctx->power_refcnt) {
+			int ret = adaptor_sensor_init(ctx);
+
+			if (ret)
+				return ret;
+		}
 #endif
 		set_sensor_mode(ctx, mode, 1);
 	}
-	mutex_unlock(&ctx->mutex);
 
 	return 0;
 }
@@ -719,71 +729,55 @@ static int imgsensor_runtime_suspend(struct device *dev)
 static int imgsensor_set_power(struct v4l2_subdev *sd, int on)
 {
 	struct adaptor_ctx *ctx = to_ctx(sd);
-	int ret;
 
-	mutex_lock(&ctx->mutex);
+	guard(mutex)(&ctx->mutex);
 	if (on)
-#ifdef IMGSENSOR_USE_PM_FRAMEWORK
-		ret = pm_runtime_get_sync(ctx->dev);
-#else
-	ret = adaptor_hw_power_on(ctx);
-#endif
-	else
-#ifdef IMGSENSOR_USE_PM_FRAMEWORK
-		ret = pm_runtime_put(ctx->dev);
-#else
-	ret = adaptor_hw_power_off(ctx);
-#endif
-	mutex_unlock(&ctx->mutex);
+		return imgsensor_power_get(ctx);
 
-	return ret;
+	imgsensor_power_put(ctx);
+	return 0;
 }
 
-/* Start streaming */
 static int imgsensor_start_streaming(struct adaptor_ctx *ctx)
 {
-//	int ret;
-	u64 data[4];
-	u32 len;
+	u64 data[4] = {};
+	u32 len = 0;
+	int ret;
 
-	adaptor_sensor_init(ctx);
+	ret = adaptor_sensor_init(ctx);
+	if (ret)
+		return ret;
 
-	control_sensor(ctx);
+	ret = control_sensor(ctx);
+	if (ret)
+		return ret;
 
 #ifdef APPLY_CUSTOMIZED_VALUES_FROM_USER
-	/* Apply customized values from user */
-	ret =  __v4l2_ctrl_handler_setup(ctx->sd.ctrl_handler);
+	ret = __v4l2_ctrl_handler_setup(ctx->sd.ctrl_handler);
 	if (ret)
-		dev_info(ctx->dev, "failed to apply customized values\n");
+		return ret;
 #endif
+	ret = subdrv_call(ctx, feature_control, SENSOR_FEATURE_SET_STREAMING_RESUME,
+			  (u8 *)data, &len);
+	if (ret)
+		return ret < 0 ? ret : -EIO;
 
-	data[0] = 0; // shutter
-	subdrv_call(ctx, feature_control,
-		SENSOR_FEATURE_SET_STREAMING_RESUME,
-		(u8 *)data, &len);
-
-	/* notify frame-sync streaming ON */
 	notify_fsync_mgr_streaming(ctx, 1);
-
 	return 0;
 }
 
-/* Stop streaming */
 static int imgsensor_stop_streaming(struct adaptor_ctx *ctx)
 {
-	u64 data[4];
-	u32 len;
+	u64 data[4] = {};
+	u32 len = 0;
+	int ret;
 
-	subdrv_call(ctx, feature_control,
-		SENSOR_FEATURE_SET_STREAMING_SUSPEND,
-		(u8 *)data, &len);
-
-	/* notify frame-sync streaming OFF */
+	ret = subdrv_call(ctx, feature_control, SENSOR_FEATURE_SET_STREAMING_SUSPEND,
+			  (u8 *)data, &len);
 	notify_fsync_mgr_streaming(ctx, 0);
-
 	memset(&ctx->ae_memento, 0, sizeof(ctx->ae_memento));
 
-	return 0;
+	return ret > 0 ? -EIO : ret;
 }
 
 static int imgsensor_get_frame_interval(struct v4l2_subdev *sd,
@@ -818,53 +812,37 @@ static int imgsensor_set_frame_interval(struct v4l2_subdev *sd,
 
 static int imgsensor_set_stream(struct v4l2_subdev *sd, int enable)
 {
-	int ret;
 	struct adaptor_ctx *ctx = to_ctx(sd);
+	bool manage_power = ctx->camsv_only;
+	int ret;
 
-	mutex_lock(&ctx->mutex);
-	if (ctx->is_streaming == enable) {
-		mutex_unlock(&ctx->mutex);
+#ifdef IMGSENSOR_USE_PM_FRAMEWORK
+	manage_power = true;
+#endif
+	guard(mutex)(&ctx->mutex);
+	if (ctx->is_streaming == !!enable)
 		return 0;
-	}
 
 	if (enable) {
-#ifdef IMGSENSOR_USE_PM_FRAMEWORK
-		ret = pm_runtime_get_sync(ctx->dev);
-		if (ret < 0) {
-			pm_runtime_put_noidle(ctx->dev);
-			goto err_unlock;
+		if (manage_power) {
+			ret = imgsensor_power_get(ctx);
+			if (ret)
+				return ret;
 		}
-#endif
 
-		/*
-		 * Apply default & customized values
-		 * and then start streaming.
-		 */
 		ret = imgsensor_start_streaming(ctx);
-		if (ret)
-			goto err_rpm_put;
+		if (ret) {
+			if (manage_power)
+				imgsensor_power_put(ctx);
+			return ret;
+		}
 	} else {
-		imgsensor_stop_streaming(ctx);
-#ifdef IMGSENSOR_USE_PM_FRAMEWORK
-		pm_runtime_put(ctx->dev);
-#endif
+		ret = imgsensor_stop_streaming(ctx);
+		if (manage_power)
+			imgsensor_power_put(ctx);
 	}
 
-	ctx->is_streaming = enable;
-	mutex_unlock(&ctx->mutex);
-
-	dev_info(ctx->dev, "%s: en %d, cammux usage %d\n",
-		__func__, enable, ctx->fsync_map_id->val);
-
-	return 0;
-
-err_rpm_put:
-#ifdef IMGSENSOR_USE_PM_FRAMEWORK
-	pm_runtime_put(ctx->dev);
-err_unlock:
-#endif
-	mutex_unlock(&ctx->mutex);
-
+	ctx->is_streaming = !!enable;
 	return ret;
 }
 
@@ -1254,10 +1232,8 @@ static int imgsensor_probe(struct i2c_client *client)
 	}
 
 	ret = adaptor_hw_init(ctx);
-	if (ret) {
-		dev_err(dev, "failed to init hw handles\n");
-		return ret;
-	}
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to init hardware resources\n");
 
 	ret = search_sensor(ctx);
 	if (ret) {
@@ -1289,7 +1265,8 @@ static int imgsensor_probe(struct i2c_client *client)
 	if (ret != 1)
 		dev_warn(dev, "failed to parse %s\n", dev->of_node->name);
 
-	/* init controls */
+	/* Choose the media bus and control ABI before registering controls. */
+	ctx->camsv_only = adaptor_camsv_only();
 	ret = adaptor_init_ctrls(ctx);
 	if (ret) {
 		dev_err(dev, "failed to init controls\n");
@@ -1412,9 +1389,7 @@ static struct i2c_driver imgsensor_i2c_driver = {
 
 static int __init adaptor_drv_init(void)
 {
-	i2c_add_driver(&imgsensor_i2c_driver);
-
-	return 0;
+	return i2c_add_driver(&imgsensor_i2c_driver);
 }
 
 static void __exit adaptor_drv_exit(void)
@@ -1425,4 +1400,5 @@ static void __exit adaptor_drv_exit(void)
 late_initcall(adaptor_drv_init);
 module_exit(adaptor_drv_exit);
 
+MODULE_DESCRIPTION("MediaTek V4L2 camera sensor adapter");
 MODULE_LICENSE("GPL v2");

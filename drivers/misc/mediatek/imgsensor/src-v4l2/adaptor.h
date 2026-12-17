@@ -130,7 +130,6 @@ struct adaptor_ctx {
 
 	/* cached "mediatek,camsv-only" of the camsys master */
 	unsigned int camsv_only:1;
-	unsigned int camsv_only_valid:1;
 
 	int open_refcnt;
 	int power_refcnt;

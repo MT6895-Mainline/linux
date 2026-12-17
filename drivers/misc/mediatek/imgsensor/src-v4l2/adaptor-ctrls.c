@@ -1071,6 +1071,11 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 		}
 		break;
 	case V4L2_CID_MTK_MAX_FPS:
+		/* Enumerating modes can update the control range before
+		 * STREAMON. The mode table sets the initial rate at power-up.
+		 */
+		if (ctx->camsv_only && !ctx->is_sensor_inited)
+			break;
 		para.u64[0] = ctx->cur_mode->id;
 		para.u64[1] = ctrl->val;
 		subdrv_call(ctx, feature_control,
@@ -1171,9 +1176,9 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_MTK_SENSOR_POWER:
 		dev_dbg(dev, "V4L2_CID_MTK_SENSOR_POWER val = %d\n", ctrl->val);
 		if (ctrl->val)
-			adaptor_hw_power_on(ctx);
+			ret = adaptor_hw_power_on(ctx);
 		else
-			adaptor_hw_power_off(ctx);
+			ret = adaptor_hw_power_off(ctx);
 		break;
 	case V4L2_CID_MTK_MSTREAM_MODE:
 		dev_info(dev, "V4L2_CID_MTK_MSTREAM_MODE val = %d\n", ctrl->val);
@@ -1230,7 +1235,7 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_MTK_SENSOR_INIT:
 		//dev_info(dev, "V4L2_CID_MTK_SENSOR_INIT val = %d\n", ctrl->val);
 		if (ctrl->val)
-			adaptor_sensor_init(ctx);
+			ret = adaptor_sensor_init(ctx);
 		break;
 	}
 
@@ -1666,12 +1671,19 @@ static const struct v4l2_ctrl_config cfg_sensor_init = {
 	.step = 1,
 };
 
-void adaptor_sensor_init(struct adaptor_ctx *ctx)
+int adaptor_sensor_init(struct adaptor_ctx *ctx)
 {
-	if (ctx && !ctx->is_sensor_inited) {
-		subdrv_call(ctx, open);
-		ctx->is_sensor_inited = 1;
-	}
+	int ret;
+
+	if (ctx->is_sensor_inited)
+		return 0;
+
+	ret = subdrv_call(ctx, open);
+	if (ret)
+		return ret < 0 ? ret : -ENODEV;
+
+	ctx->is_sensor_inited = 1;
+	return 0;
 }
 
 void restore_ae_ctrl(struct adaptor_ctx *ctx)
@@ -1781,19 +1793,24 @@ int adaptor_init_ctrls(struct adaptor_ctx *ctx)
 	if (ctx->test_pattern)
 		ctx->test_pattern->flags |= V4L2_CTRL_FLAG_EXECUTE_ON_WRITE;
 
-	/* hflip */
-	def = ctx->subctx.is_hflip;
-	ctx->hflip = v4l2_ctrl_new_std(ctrl_hdlr, &ctrl_ops,
-			V4L2_CID_HFLIP, 0, 1, 1, def);
-	if (ctx->hflip)
-		ctx->hflip->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+	/* These modules expose a fixed Bayer order on the direct path.
+	 * Only the vendor API reports mirror state through read-only controls.
+	 */
+	if (!ctx->camsv_only) {
+		/* hflip */
+		def = ctx->subctx.is_hflip;
+		ctx->hflip = v4l2_ctrl_new_std(ctrl_hdlr, &ctrl_ops,
+				V4L2_CID_HFLIP, 0, 1, 1, def);
+		if (ctx->hflip)
+			ctx->hflip->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
-	/* vflip */
-	def = ctx->subctx.is_vflip;
-	ctx->vflip = v4l2_ctrl_new_std(ctrl_hdlr, &ctrl_ops,
-			V4L2_CID_VFLIP, 0, 1, 1, def);
-	if (ctx->vflip)
-		ctx->vflip->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+		/* vflip */
+		def = ctx->subctx.is_vflip;
+		ctx->vflip = v4l2_ctrl_new_std(ctrl_hdlr, &ctrl_ops,
+				V4L2_CID_VFLIP, 0, 1, 1, def);
+		if (ctx->vflip)
+			ctx->vflip->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+	}
 
 #ifdef V4L2_CID_PD_PIXEL_REGION
 	ctx->pd_pixel_region =

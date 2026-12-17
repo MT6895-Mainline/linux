@@ -8,7 +8,7 @@ int adaptor_init_ctrls(struct adaptor_ctx *ctx);
 
 void restore_ae_ctrl(struct adaptor_ctx *ctx);
 
-void adaptor_sensor_init(struct adaptor_ctx *ctx);
+int adaptor_sensor_init(struct adaptor_ctx *ctx);
 
 /* callback function for frame-sync set framelength using */
 /*     return: 0 => No-Error ; non-0 => Error */

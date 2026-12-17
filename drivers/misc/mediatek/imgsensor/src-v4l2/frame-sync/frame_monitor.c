@@ -7,6 +7,7 @@
 
 
 #ifndef FS_UT
+#include <linux/of.h>
 #include <linux/of_platform.h>
 
 #ifdef USING_CCU
