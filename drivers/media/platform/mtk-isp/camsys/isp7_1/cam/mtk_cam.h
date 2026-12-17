@@ -432,6 +432,7 @@ struct mtk_cam_ctx {
 	unsigned int used_raw_dev;
 
 	unsigned int used_sv_num;
+	unsigned long powered_sv; /* CAMSV devices held by this context */
 	unsigned int used_sv_dev[MAX_SV_PIPES_PER_STREAM];
 
 	unsigned int used_mraw_num;
@@ -516,8 +517,7 @@ struct mtk_cam_device {
 	phandle rproc_phandle;
 	struct rproc *rproc_handle;
 
-	phandle rproc_ccu_phandle;
-	struct rproc *rproc_ccu_handle;
+	struct mtk_cam_ccu ccu;
 
 	struct workqueue_struct *link_change_wq;
 	unsigned int composer_cnt;
@@ -536,6 +536,7 @@ struct mtk_cam_device {
 	 * property; the vendor ISP graph is unchanged otherwise.
 	 */
 	bool camsv_only;
+	struct mutex camsv_lock;
 
 	struct mtk_raw raw;
 	struct mtk_larb larb;
@@ -967,6 +968,8 @@ void mtk_cam_req_update_seq(struct mtk_cam_ctx *ctx, struct mtk_cam_request *req
 bool mtk_cam_sv_req_enqueue(struct mtk_cam_ctx *ctx,
 				struct mtk_cam_request *req, unsigned int idx);
 
+void mtk_cam_no_req_add_to_running(struct mtk_cam_device *cam,
+				   struct mtk_cam_request *no_req);
 void mtk_cam_no_req_register_state(struct mtk_cam_ctx *ctx,
 				   struct mtk_cam_request *req,
 				   unsigned int pipe_id);

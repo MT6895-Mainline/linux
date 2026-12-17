@@ -342,7 +342,10 @@ void mtk_cam_s_data_update_timestamp(struct mtk_cam_buffer *buf,
 	vb = &buf->vbb.vb2_buf;
 	node = mtk_cam_vbq_to_vdev(vb->vb2_queue);
 
+	/* CAMSV hardware starts at one. V4L2 starts at zero. */
 	buf->vbb.sequence = s_data->frame_seq_no;
+	if (ctx->cam->camsv_only && buf->vbb.sequence)
+		buf->vbb.sequence--;
 	/*
 	 * The sv frame-start path stamps s_data from a request lookup
 	 * that races buffer reuse, so the captured timestamps can go
@@ -3872,8 +3875,8 @@ static struct mtk_cam_request *mtk_cam_no_req_create(struct mtk_cam_device *cam,
 	return cam_req;
 }
 
-static void mtk_cam_no_req_add_to_running(struct mtk_cam_device *cam,
-					  struct mtk_cam_request *no_req)
+void mtk_cam_no_req_add_to_running(struct mtk_cam_device *cam,
+				   struct mtk_cam_request *no_req)
 {
 	dev_info(cam->dev, "XAGA-ADD2RUN %s seq=%d cnt=%d\n",
 		 no_req->req.debug_str,
@@ -4001,6 +4004,14 @@ struct mtk_cam_request *mtk_cam_no_req_get(struct mtk_cam_device *cam,
 	/* reused objects must keep the no-req semantics too */
 	cam_req->flags |= MTK_CAM_REQ_FLAG_NO_REQ;
 
+	/* A frame-done worker holds references to pool slots from its
+	 * initial scan until it returns all completed buffers. Don't reuse
+	 * a slot halfway through that scan and complete the new frame early.
+	 */
+	ctx = mtk_cam_find_ctx(cam, &node->vdev.entity);
+	if (cam->camsv_only && ctx)
+		mutex_lock(&ctx->cleanup_lock);
+
 	/*
 	 * Per-frame state: this buffer belongs to frame `seq`. The
 	 * per-frame works and done_status are reset here, mirroring
@@ -4026,12 +4037,14 @@ struct mtk_cam_request *mtk_cam_no_req_get(struct mtk_cam_device *cam,
 		s_data->state.estate = E_STATE_READY;
 	}
 
+	if (cam->camsv_only && ctx)
+		mutex_unlock(&ctx->cleanup_lock);
+
 	/*
-	 * A pool request created mid-session (more buffers than the
-	 * pool size) must join the running job list right away.
+	 * The direct path registers late buffers in buf_queue after
+	 * assigning their DMA address. Registration also enqueues them.
 	 */
-	ctx = mtk_cam_find_ctx(cam, &node->vdev.entity);
-	if (ctx && ctx->streaming &&
+	if (!cam->camsv_only && ctx && ctx->streaming &&
 	    !(cam_req->flags & MTK_CAM_REQ_FLAG_IN_RUNNING))
 		mtk_cam_no_req_add_to_running(cam, cam_req);
 
@@ -4204,31 +4217,6 @@ static const struct media_device_ops mtk_cam_dev_ops = {
 	.req_validate = mtk_cam_req_validate,
 	.req_queue = mtk_cam_req_queue,
 };
-
-static int mtk_cam_get_ccu_phandle(struct mtk_cam_device *cam)
-{
-	struct device *dev = cam->dev;
-	struct device_node *node;
-	int ret = 0;
-
-	node = of_find_compatible_node(NULL, NULL, "mediatek,camera_camsys_ccu");
-	if (node == NULL) {
-		dev_info(dev, "of_find mediatek,camera_camsys_ccu fail\n");
-		ret = PTR_ERR(node);
-		goto out;
-	}
-
-	ret = of_property_read_u32(node, "mediatek,ccu_rproc",
-				   &cam->rproc_ccu_phandle);
-	if (ret) {
-		dev_info(dev, "fail to get ccu rproc_phandle:%d\n", ret);
-		ret = -EINVAL;
-		goto out;
-	}
-
-out:
-	return ret;
-}
 
 static int mtk_cam_of_rproc(struct mtk_cam_device *cam)
 {
@@ -6641,44 +6629,6 @@ faile_release_msg_dev:
 }
 #endif
 
-static int mtk_cam_power_ctrl_ccu(struct device *dev, int on_off)
-{
-	struct mtk_cam_device *cam_dev = dev_get_drvdata(dev);
-	struct mtk_camsys_dvfs *dvfs_info = &cam_dev->camsys_ctrl.dvfs_info;
-	int ret;
-
-	if (on_off) {
-		ret = mtk_cam_get_ccu_phandle(cam_dev);
-		if (ret)
-			goto out;
-		cam_dev->rproc_ccu_handle = rproc_get_by_phandle(cam_dev->rproc_ccu_phandle);
-		if (cam_dev->rproc_ccu_handle == NULL) {
-			dev_info(dev, "Get ccu handle fail\n");
-			ret = PTR_ERR(cam_dev->rproc_ccu_handle);
-			goto out;
-		}
-
-		ret = rproc_boot(cam_dev->rproc_ccu_handle);
-		if (ret)
-			dev_info(dev, "boot ccu rproc fail\n");
-
-		if (!IS_ERR_OR_NULL(dvfs_info->reg_vmm))
-			regulator_enable(dvfs_info->reg_vmm);
-	} else {
-		if (!IS_ERR_OR_NULL(dvfs_info->reg_vmm) &&
-		    regulator_is_enabled(dvfs_info->reg_vmm))
-			regulator_disable(dvfs_info->reg_vmm);
-
-		if (cam_dev->rproc_ccu_handle) {
-			rproc_shutdown(cam_dev->rproc_ccu_handle);
-			ret = 0;
-		} else
-			ret = -EINVAL;
-	}
-out:
-	return ret;
-}
-
 static int mtk_cam_runtime_suspend(struct device *dev)
 {
 	pr_info("XAGA-HB camsys runtime_suspend\n");
@@ -6807,13 +6757,108 @@ struct mtk_cam_ctx *mtk_cam_find_ctx(struct mtk_cam_device *cam,
 	return NULL;
 }
 
+/* Hold one runtime PM reference from the first context to the last. */
+static int mtk_cam_power_get(struct mtk_cam_device *cam)
+{
+	int ret;
+
+	if (cam->composer_cnt) {
+		cam->composer_cnt++;
+		return 0;
+	}
+
+	if (!cam->camsv_only) {
+		ret = mtk_cam_ccu_start(&cam->ccu, "mediatek,camera_camsys_ccu",
+					cam->camsys_ctrl.dvfs_info.reg_vmm);
+		if (ret)
+			goto put_rproc;
+	}
+
+	ret = pm_runtime_resume_and_get(cam->dev);
+	if (ret < 0)
+		goto stop_ccu;
+
+	if (cam->rproc_handle) {
+		ret = rproc_boot(cam->rproc_handle);
+		if (ret)
+			goto put_pm;
+	}
+
+	cam->running_job_count = 0;
+	cam->composer_cnt = 1;
+	if (cam->debug_fs)
+		cam->debug_fs->ops->exp_reinit(cam->debug_fs);
+	return 0;
+
+put_pm:
+	pm_runtime_put_sync(cam->dev);
+stop_ccu:
+	mtk_cam_ccu_stop(&cam->ccu);
+put_rproc:
+	if (cam->rproc_handle) {
+		rproc_put(cam->rproc_handle);
+		cam->rproc_handle = NULL;
+	}
+	return ret;
+}
+
+static void mtk_cam_power_put(struct mtk_cam_device *cam)
+{
+	if (--cam->composer_cnt)
+		return;
+
+	if (cam->rproc_handle) {
+		rproc_shutdown(cam->rproc_handle);
+		rproc_put(cam->rproc_handle);
+		cam->rproc_handle = NULL;
+	}
+	pm_runtime_mark_last_busy(cam->dev);
+	pm_runtime_put_sync_autosuspend(cam->dev);
+	mtk_cam_ccu_stop(&cam->ccu);
+}
+
+static int mtk_cam_ctx_prepare(struct mtk_cam_ctx *ctx, unsigned int pipe_id)
+{
+	int ret;
+
+	/* Direct Bayer capture needs neither a composer nor its DMA pool. */
+	if (ctx->cam->camsv_only)
+		return 0;
+
+	if (is_raw_subdev(pipe_id)) {
+		ret = isp_composer_init(ctx, pipe_id);
+		if (ret)
+			return ret;
+	}
+
+	ret = mtk_cam_working_buf_pool_init(ctx);
+	if (ret) {
+		if (ctx->rpmsg_dev)
+			isp_composer_uninit(ctx);
+		return ret;
+	}
+
+	mtk_cam_mraw_working_buf_pool_init(ctx);
+	return 0;
+}
+
+static void mtk_cam_ctx_unprepare(struct mtk_cam_ctx *ctx)
+{
+	if (ctx->cam->camsv_only)
+		return;
+
+	if (ctx->rpmsg_dev)
+		isp_composer_uninit(ctx);
+	mtk_cam_working_buf_pool_release(ctx);
+}
+
 struct mtk_cam_ctx *mtk_cam_start_ctx(struct mtk_cam_device *cam,
 				      struct mtk_cam_video_device *node)
 {
 	struct mtk_cam_ctx *ctx = node->ctx;
 	struct media_graph graph;
 	struct v4l2_subdev **target_sd;
-	int ret, i, is_first_ctx;
+	int ret, i;
 	struct media_entity *entity = &node->vdev.entity;
 
 	dev_info(cam->dev, "%s:ctx(%d): triggered by %s\n",
@@ -6837,49 +6882,13 @@ struct mtk_cam_ctx *mtk_cam_start_ctx(struct mtk_cam_device *cam,
 	init_completion(&ctx->m2m_complete);
 	ctx->synced = 0;
 
-	is_first_ctx = !cam->composer_cnt;
-	if (is_first_ctx) {
-		cam->running_job_count = 0;
+	ret = mtk_cam_power_get(cam);
+	if (ret)
+		return ERR_PTR(ret);
 
-		dev_info(cam->dev, "%s: power on camsys\n", __func__);
-		mtk_cam_power_ctrl_ccu(cam->dev, 1);
-		pm_runtime_get_sync(cam->dev);
-
-		/* power on the remote proc device */
-		if (!cam->rproc_handle)  {
-			dev_info(cam->dev,
-				"fail to get rproc_handle\n");
-			return NULL;
-		}
-
-		/* Power on remote proc device of composers*/
-		ret = rproc_boot(cam->rproc_handle);
-		if (ret) {
-			dev_info(cam->dev,
-				"failed to rproc_boot:%d\n", ret);
-			goto fail_rproc_put;
-		}
-
-		/* To catch camsys exception and trigger dump */
-		if (cam->debug_fs)
-			cam->debug_fs->ops->exp_reinit(cam->debug_fs);
-	}
-
-#if CCD_READY
-	if (node->uid.pipe_id >= MTKCAM_SUBDEV_RAW_START &&
-		node->uid.pipe_id < MTKCAM_SUBDEV_RAW_END) {
-		ret = isp_composer_init(ctx, node->uid.pipe_id);
-		if (ret)
-			goto fail_shutdown;
-	}
-#endif
-	cam->composer_cnt++;
-
-	ret = mtk_cam_working_buf_pool_init(ctx);
-	if (ret) {
-		dev_info(cam->dev, "failed to reserve DMA memory:%d\n", ret);
-		goto fail_uninit_composer;
-	}
+	ret = mtk_cam_ctx_prepare(ctx, node->uid.pipe_id);
+	if (ret)
+		goto fail_power;
 
 	kthread_init_worker(&ctx->sensor_worker);
 	ctx->sensor_worker_task = kthread_run(kthread_worker_fn,
@@ -6890,10 +6899,13 @@ struct mtk_cam_ctx *mtk_cam_start_ctx(struct mtk_cam_device *cam,
 		dev_info(cam->dev, "%s:ctx(%d): could not create sensor_worker_task err=%ld\n",
 			 __func__, ctx->stream_id,
 			 PTR_ERR(ctx->sensor_worker_task));
-		goto fail_release_buffer_pool;
+		ret = PTR_ERR(ctx->sensor_worker_task);
+		ctx->sensor_worker_task = NULL;
+		goto fail_resources;
 	}
 
 	sched_set_fifo(ctx->sensor_worker_task);
+	ret = -ENOMEM;
 
 	ctx->composer_wq =
 			alloc_ordered_workqueue(dev_name(cam->dev),
@@ -6921,8 +6933,6 @@ struct mtk_cam_ctx *mtk_cam_start_ctx(struct mtk_cam_device *cam,
 
 	mtk_cam_sv_working_buf_pool_init(ctx);
 
-	mtk_cam_mraw_working_buf_pool_init(ctx);
-
 	ret = media_pipeline_start(&entity->pads[0], &ctx->pipeline);
 	if (ret) {
 		dev_info(cam->dev,
@@ -6937,10 +6947,11 @@ struct mtk_cam_ctx *mtk_cam_start_ctx(struct mtk_cam_device *cam,
 		dev_info(cam->dev,
 			 "%s:pipe(%d):failed in media_graph_walk_init:%d\n",
 			 __func__, node->uid.pipe_id, ret);
-		goto fail_uninit_sv_wq;
+		goto fail_stop_pipeline;
 	}
 	media_graph_walk_start(&graph, entity);
 
+	ret = -EINVAL;
 	i = 0;
 	while ((entity = media_graph_walk_next(&graph))) {
 		/* XAGA diag: promoted from dev_dbg (raw walk trace) */
@@ -6955,7 +6966,7 @@ struct mtk_cam_ctx *mtk_cam_start_ctx(struct mtk_cam_device *cam,
 			break;
 		case MEDIA_ENT_F_PROC_VIDEO_PIXEL_FORMATTER: /* pipeline */
 			if (i >= MAX_PIPES_PER_STREAM)
-				goto fail_stop_pipeline;
+				goto fail_walk;
 
 			target_sd = ctx->pipe_subdevs + i;
 			i++;
@@ -6975,13 +6986,17 @@ struct mtk_cam_ctx *mtk_cam_start_ctx(struct mtk_cam_device *cam,
 
 		if (*target_sd) {
 			dev_info(cam->dev, "duplicated subdevs!!!\n");
-			goto fail_stop_pipeline;
+			goto fail_walk;
 		}
 
 		if (is_media_entity_v4l2_subdev(entity))
 			*target_sd = media_entity_to_v4l2_subdev(entity);
 	}
 
+	if (cam->camsv_only && (!ctx->seninf || !ctx->sensor)) {
+		ret = -ENOLINK;
+		goto fail_walk;
+	}
 	media_graph_walk_cleanup(&graph);
 
 	dev_info(cam->dev,
@@ -6993,9 +7008,14 @@ struct mtk_cam_ctx *mtk_cam_start_ctx(struct mtk_cam_device *cam,
 
 	return ctx;
 
-fail_stop_pipeline:
+fail_walk:
 	media_graph_walk_cleanup(&graph);
-	media_pipeline_stop(&entity->pads[0]);
+	ctx->enabled_node_cnt = 0;
+	ctx->sensor = NULL;
+	ctx->seninf = NULL;
+	memset(ctx->pipe_subdevs, 0, sizeof(ctx->pipe_subdevs));
+fail_stop_pipeline:
+	media_pipeline_stop(&node->vdev.entity.pads[0]);
 fail_uninit_sv_wq:
 	destroy_workqueue(ctx->sv_wq);
 fail_uninit_frame_done_wq:
@@ -7005,27 +7025,11 @@ fail_uninit_composer_wq:
 fail_uninit_sensor_worker_task:
 	kthread_stop(ctx->sensor_worker_task);
 	ctx->sensor_worker_task = NULL;
-fail_release_buffer_pool:
-	mtk_cam_working_buf_pool_release(ctx);
-fail_uninit_composer:
-#if CCD_READY
-	isp_composer_uninit(ctx);
-	cam->composer_cnt--;
-fail_shutdown:
-	if (is_first_ctx) {
-		pm_runtime_mark_last_busy(cam->dev);
-		pm_runtime_put_sync_autosuspend(cam->dev);
-		mtk_cam_power_ctrl_ccu(cam->dev, 0);
-		rproc_shutdown(cam->rproc_handle);
-	}
-fail_rproc_put:
-	if (is_first_ctx) {
-		rproc_put(cam->rproc_handle);
-		cam->rproc_handle = NULL;
-		cam->composer_cnt = 0;
-	}
-#endif
-	return NULL;
+fail_resources:
+	mtk_cam_ctx_unprepare(ctx);
+fail_power:
+	mtk_cam_power_put(cam);
+	return ERR_PTR(ret);
 }
 
 void mtk_cam_stop_ctx(struct mtk_cam_ctx *ctx, struct media_entity *entity)
@@ -7138,6 +7142,8 @@ void mtk_cam_stop_ctx(struct mtk_cam_ctx *ctx, struct media_entity *entity)
 	INIT_LIST_HEAD(&ctx->processing_buffer_list.list);
 
 	for (i = 0; i < MAX_SV_PIPES_PER_STREAM; i++) {
+		ctx->sv_using_buffer_list[i].cnt = 0;
+		ctx->sv_processing_buffer_list[i].cnt = 0;
 		INIT_LIST_HEAD(&ctx->sv_using_buffer_list[i].list);
 		INIT_LIST_HEAD(&ctx->sv_processing_buffer_list[i].list);
 	}
@@ -7162,26 +7168,10 @@ void mtk_cam_stop_ctx(struct mtk_cam_ctx *ctx, struct media_entity *entity)
 		ctx->used_mraw_dev[i] = 0;
 	}
 
-	isp_composer_uninit(ctx);
-	cam->composer_cnt--;
-
-	dev_info(cam->dev, "%s: ctx-%d:  composer_cnt:%d\n",
-		__func__, ctx->stream_id, cam->composer_cnt);
-
-	mtk_cam_working_buf_pool_release(ctx);
-
-	if (ctx->cam->rproc_handle && !ctx->cam->composer_cnt) {
-		dev_info(cam->dev, "%s power off camsys\n", __func__);
-		pm_runtime_mark_last_busy(cam->dev);
-		pm_runtime_put_sync_autosuspend(cam->dev);
-		mtk_cam_power_ctrl_ccu(cam->dev, 0);
-#if CCD_READY
-		rproc_shutdown(cam->rproc_handle);
-		rproc_put(cam->rproc_handle);
-		cam->rproc_handle = NULL;
-#endif
-	}
+	mtk_cam_ctx_unprepare(ctx);
+	mtk_cam_power_put(cam);
 }
+
 int PipeIDtoTGIDX(int pipe_id)
 {
 	/* camsv/mraw's cammux id is defined in its own dts */
@@ -7218,9 +7208,9 @@ int mtk_cam_ctx_stream_on(struct mtk_cam_ctx *ctx)
 {
 	struct mtk_cam_device *cam = ctx->cam;
 	struct device *dev;
-	struct mtk_raw_device *raw_dev;
-	struct mtk_camsv_device *camsv_dev;
+	struct mtk_raw_device *raw_dev = NULL;
 	int i, j, ret = 0;
+	unsigned int pipes_started = 0;
 	int tgo_pxl_mode;
 	bool need_dump_mem = false;
 	int feature_active = 0;	/* Used to know max exposure num */
@@ -7241,10 +7231,11 @@ int mtk_cam_ctx_stream_on(struct mtk_cam_ctx *ctx)
 		ret = v4l2_subdev_call(ctx->pipe_subdevs[i], video,
 				       s_stream, 1);
 		if (ret) {
-			dev_info(cam->dev, "failed to stream on %d: %d\n",
+			dev_info(cam->dev, "failed to stream on %s: %d\n",
 				 ctx->pipe_subdevs[i]->name, ret);
 			goto fail_pipe_off;
 		}
+		pipes_started++;
 	}
 
 	if (ctx->pipe) {
@@ -7301,6 +7292,7 @@ int mtk_cam_ctx_stream_on(struct mtk_cam_ctx *ctx)
 		dev = mtk_cam_find_raw_dev(cam, ctx->used_raw_dev);
 		if (!dev) {
 			dev_info(cam->dev, "streamon raw device not found\n");
+			ret = -ENODEV;
 			goto fail_img_buf_release;
 		}
 		raw_dev = dev_get_drvdata(dev);
@@ -7365,6 +7357,7 @@ int mtk_cam_ctx_stream_on(struct mtk_cam_ctx *ctx)
 					//HSF control
 					if (mtk_cam_is_hsf(ctx)) {
 						dev_info(cam->dev, "error: un-support hsf stagger mode\n");
+						ret = -EOPNOTSUPP;
 						goto fail_img_buf_release;
 					}
 					mtk_cam_call_seninf_set_pixelmode(ctx, ctx->seninf,
@@ -7396,6 +7389,7 @@ int mtk_cam_ctx_stream_on(struct mtk_cam_ctx *ctx)
 					//HSF control
 					if (mtk_cam_is_hsf(ctx)) {
 						dev_info(cam->dev, "error: un-support hsf stagger mode\n");
+						ret = -EOPNOTSUPP;
 						goto fail_img_buf_release;
 					}
 					mtk_cam_call_seninf_set_pixelmode(ctx,
@@ -7606,33 +7600,7 @@ int mtk_cam_ctx_stream_on(struct mtk_cam_ctx *ctx)
 			 __func__, ctx->seninf,
 			 ctx->seninf ? ctx->seninf->name : "-",
 			 ctx->used_sv_num, ctx->used_mraw_num, ctx->used_raw_num);
-		/*
-		 * The MTK imgsensor subdev does not power up the sensor from its
-		 * own s_stream() or from runtime PM: the vendor HAL drives it
-		 * through V4L2_CID_MTK_SENSOR_POWER, and nothing in the kernel
-		 * ever writes that control. A request-less client such as
-		 * libcamera therefore got a powered-down sensor - the CAMSV TG
-		 * runs but no VS ever arrives - which is why the v4l2 baseline
-		 * only worked together with a userspace helper that poked the
-		 * control. Do it here for the CAMSV-only graph.
-		 */
-		if (cam->camsv_only && ctx->sensor) {
-			struct v4l2_ctrl *pwr;
-
-			pwr = v4l2_ctrl_find(ctx->sensor->ctrl_handler,
-					     V4L2_CID_MTK_SENSOR_POWER);
-			if (pwr)
-				v4l2_ctrl_s_ctrl(pwr, 1);
-
-			ret = v4l2_subdev_call(ctx->sensor, video, s_stream, 1);
-			if (ret) {
-				dev_info(cam->dev,
-					 "failed to stream on sensor %s:%d\n",
-					 ctx->sensor->name, ret);
-				goto fail_img_buf_release;
-			}
-		}
-
+		/* SENINF starts and stops its upstream sensor exactly once. */
 		ret = v4l2_subdev_call(ctx->seninf, video, s_stream, 1);
 		if (ret) {
 			dev_info(cam->dev, "failed to stream on seninf %s:%d (seninf=%px)\n",
@@ -7769,8 +7737,6 @@ int mtk_cam_ctx_stream_on(struct mtk_cam_ctx *ctx)
 	/* raw off, no cq done, so sv on after enque */
 	if (ctx->used_raw_num == 0) {
 		for (i = 0 ; i < ctx->used_sv_num ; i++) {
-			camsv_dev = get_camsv_dev(cam, ctx->sv_pipe[i]);
-			camsv_dev->is_enqueued = 1;
 			ret = mtk_cam_sv_dev_stream_on(ctx, i, 1, 1);
 			if (ret)
 				goto fail_sv_stream_off;
@@ -7785,17 +7751,8 @@ int mtk_cam_ctx_stream_on(struct mtk_cam_ctx *ctx)
 	return 0;
 
 fail_sv_stream_off:
-	if (ctx->used_raw_num == 0) {
-		for (i = 0 ; i < ctx->used_sv_num ; i++) {
-			camsv_dev = get_camsv_dev(cam, ctx->sv_pipe[i]);
-			camsv_dev->is_enqueued = 0;
-			ret = mtk_cam_sv_dev_stream_on(ctx, i, 0, 1);
-			if (ret)
-				dev_info(cam->dev,
-					 "%s:failed to stream off camsv(%d)\n",
-					 __func__, i);
-		}
-	}
+	while (i--)
+		mtk_cam_sv_dev_stream_on(ctx, i, 0, 1);
 	mtk_camsys_ctrl_stop(ctx);
 fail_streaming_off:
 	spin_lock(&ctx->streaming_lock);
@@ -7806,11 +7763,14 @@ fail_streaming_off:
 	if (!mtk_cam_is_m2m(ctx))
 		v4l2_subdev_call(ctx->seninf, video, s_stream, 0);
 fail_img_buf_release:
+	mtk_cam_sv_release_all(ctx);
 	if (ctx->img_buf_pool.working_img_buf_size > 0)
 		mtk_cam_img_working_buf_pool_release(ctx);
 fail_pipe_off:
-	for (i = 0; i < MAX_PIPES_PER_STREAM && ctx->pipe_subdevs[i]; i++)
-		v4l2_subdev_call(ctx->pipe_subdevs[i], video, s_stream, 0);
+	while (pipes_started) {
+		pipes_started--;
+		v4l2_subdev_call(ctx->pipe_subdevs[pipes_started], video, s_stream, 0);
+	}
 
 	return ret;
 }
@@ -7911,23 +7871,21 @@ int mtk_cam_ctx_stream_off(struct mtk_cam_ctx *ctx)
 		ctx->synced = 0;
 	}
 
+	if (cam->camsv_only) {
+		for (i = 0; i < ctx->used_sv_num; i++) {
+			struct mtk_camsv_device *sv = get_camsv_dev(cam, ctx->sv_pipe[i]);
+
+			if (sv)
+				mtk_cam_sv_drain(sv);
+		}
+	}
+
 	if (!mtk_cam_feature_is_m2m(feature)) {
 		ret = v4l2_subdev_call(ctx->seninf, video, s_stream, 0);
 		if (ret) {
 			dev_info(cam->dev, "failed to stream off %s:%d\n",
 				 ctx->seninf->name, ret);
 			return -EPERM;
-		}
-
-		/* Counterpart of the power-on in mtk_cam_ctx_stream_on(). */
-		if (cam->camsv_only && ctx->sensor) {
-			struct v4l2_ctrl *pwr;
-
-			v4l2_subdev_call(ctx->sensor, video, s_stream, 0);
-			pwr = v4l2_ctrl_find(ctx->sensor->ctrl_handler,
-					     V4L2_CID_MTK_SENSOR_POWER);
-			if (pwr)
-				v4l2_ctrl_s_ctrl(pwr, 0);
 		}
 	}
 
@@ -8229,8 +8187,6 @@ static int mtk_cam_master_bind(struct device *dev)
 
 	dev_info(dev, "%s\n", __func__);
 
-	cam_dev->camsv_only = device_property_read_bool(dev,
-							"mediatek,camsv-only");
 	if (cam_dev->camsv_only)
 		strscpy(media_dev->driver_name, "mtk-seninf",
 			sizeof(media_dev->driver_name));
@@ -9295,13 +9251,17 @@ static int mtk_cam_probe(struct platform_device *pdev)
 	INIT_LIST_HEAD(&cam_dev->pending_job_list);
 	INIT_LIST_HEAD(&cam_dev->running_job_list);
 
+	cam_dev->camsv_only = device_property_read_bool(dev, "mediatek,camsv-only");
+	mutex_init(&cam_dev->camsv_lock);
 	mutex_init(&cam_dev->queue_lock);
 
 	pm_runtime_enable(dev);
 
-	ret = mtk_cam_of_rproc(cam_dev);
-	if (ret)
-		goto fail_destroy_mutex;
+	if (!cam_dev->camsv_only) {
+		ret = mtk_cam_of_rproc(cam_dev);
+		if (ret)
+			goto fail_destroy_mutex;
+	}
 
 	ret = register_sub_drivers(dev);
 	if (ret) {
@@ -9331,6 +9291,7 @@ fail_match_remove:
 	mtk_cam_match_remove(dev);
 
 fail_destroy_mutex:
+	mutex_destroy(&cam_dev->camsv_lock);
 	mutex_destroy(&cam_dev->queue_lock);
 
 	return ret;
@@ -9346,6 +9307,7 @@ static void mtk_cam_remove(struct platform_device *pdev)
 	component_master_del(dev, &mtk_cam_master_ops);
 	mtk_cam_match_remove(dev);
 
+	mutex_destroy(&cam_dev->camsv_lock);
 	mutex_destroy(&cam_dev->queue_lock);
 	mtk_cam_debug_fs_deinit(cam_dev);
 
@@ -9390,5 +9352,6 @@ static void __exit mtk_cam_exit(void)
 module_init(mtk_cam_init);
 module_exit(mtk_cam_exit);
 
+MODULE_IMPORT_NS("DMA_BUF");
 MODULE_DESCRIPTION("Camera ISP driver");
 MODULE_LICENSE("GPL");

@@ -336,14 +336,6 @@ static int mtk_camsv_sd_subscribe_event(struct v4l2_subdev *subdev,
 	}
 }
 
-int mtk_cam_sv_select(struct mtk_camsv_pipeline *pipe,
-			struct mtkcam_ipi_input_param *cfg_in_param)
-{
-	pipe->enabled_sv = 1 << (pipe->id - MTKCAM_SUBDEV_CAMSV_START);
-
-	return 0;
-}
-
 static int mtk_camsv_sd_s_stream(struct v4l2_subdev *sd, int enable)
 {
 	struct mtk_camsv_pipeline *pipe =
@@ -972,50 +964,6 @@ RESET_FAILURE:
 	wmb(); /* make sure committed */
 }
 
-int mtk_cam_sv_pipeline_config(
-	struct mtk_cam_ctx *ctx, unsigned int idx,
-	struct mtkcam_ipi_input_param *cfg_in_param)
-{
-	struct mtk_camsv_pipeline *sv_pipe = ctx->sv_pipe[idx];
-	struct mtk_camsv *sv = sv_pipe->sv;
-	unsigned int i;
-	int ret;
-
-	/* reset pm_runtime during streaming dynamic change */
-	if (ctx->streaming) {
-		for (i = 0; i < ARRAY_SIZE(sv->devs); i++)
-			if (sv_pipe->enabled_sv & 1<<i)
-				pm_runtime_put_sync(sv->devs[i]);
-	}
-
-	ret = mtk_cam_sv_select(sv_pipe, cfg_in_param);
-	if (ret) {
-		dev_dbg(sv->cam_dev, "failed select camsv: %d\n",
-			ctx->stream_id);
-		return ret;
-	}
-
-	for (i = 0; i < ARRAY_SIZE(sv->devs); i++)
-		if (sv_pipe->enabled_sv & 1<<i)
-			pm_runtime_get_sync(sv->devs[i]);
-
-	if (ret < 0) {
-		dev_dbg(sv->cam_dev,
-			"failed at pm_runtime_get_sync: %s\n",
-			dev_driver_string(sv->devs[i]));
-		for (i = i-1; i >= 0; i--)
-			if (sv_pipe->enabled_sv & 1<<i)
-				pm_runtime_put_sync(sv->devs[i]);
-		return ret;
-	}
-
-	ctx->used_sv_dev[idx] = sv_pipe->enabled_sv;
-	dev_info(sv->cam_dev, "ctx_id %d used_sv_dev %d pipe_id %d\n",
-		ctx->stream_id, ctx->used_sv_dev[idx], sv_pipe->id);
-	return 0;
-}
-
-
 struct device *mtk_cam_find_sv_dev(struct mtk_cam_device *cam, unsigned int sv_mask)
 {
 	unsigned int i;
@@ -1247,7 +1195,7 @@ int mtk_cam_sv_tg_config(struct mtk_camsv_device *dev, struct mtkcam_ipi_input_p
 		break;
 	default:
 		dev_dbg(dev->dev, "unknown pixel mode(%d)", cfg_in_param->pixel_mode);
-		ret = -1;
+		ret = -EINVAL;
 		goto EXIT;
 	}
 
@@ -1565,6 +1513,27 @@ int mtk_cam_sv_tg_disable(struct mtk_camsv_device *dev)
 		CAMSV_TG_SEN_MODE, CMOS_EN, 0);
 
 	return ret;
+}
+
+/* Keep CSI running until the timing generator has consumed the last line.
+ * Cutting sensor power mid-frame leaves stale line counts for the next stream.
+ */
+void mtk_cam_sv_drain(struct mtk_camsv_device *dev)
+{
+	u32 val;
+	int ret;
+
+	dev->is_enqueued = 0;
+	mtk_cam_sv_vf_on(dev, 0);
+	/* Let the TG latch VF off at a frame boundary. Forcing the
+	 * shadow load mid-line can leave the IMGO FIFO partially filled.
+	 */
+	ret = readl_poll_timeout(dev->base + REG_CAMSV_TG_INTER_ST, val,
+				 (val & CAMSV_TG_CS_MASK) == CAMSV_TG_IDLE_ST,
+				 200, 3 * MTK_CAMSV_STOP_HW_TIMEOUT);
+	if (ret)
+		dev_warn(dev->dev, "timed out draining CAMSV, TG status %#x\n", val);
+	mtk_cam_sv_tg_disable(dev);
 }
 
 int mtk_cam_sv_top_disable(struct mtk_camsv_device *dev)
@@ -2062,6 +2031,52 @@ int mtk_cam_sv_apply_switch_buffers(struct mtk_cam_ctx *ctx)
 	return 1;
 }
 
+static void mtk_cam_sv_release(struct mtk_cam_ctx *ctx, unsigned int id)
+{
+	struct mtk_camsv_device *sv;
+
+	if (!test_and_clear_bit(id, &ctx->powered_sv))
+		return;
+
+	sv = dev_get_drvdata(ctx->cam->sv.devs[id]);
+	sv->is_enqueued = 0;
+	mtk_cam_sv_top_disable(sv);
+	mtk_cam_sv_fbc_disable(sv);
+	mtk_cam_sv_dmao_disable(sv);
+	mtk_cam_sv_tg_disable(sv);
+	pm_runtime_put_sync(sv->dev);
+}
+
+void mtk_cam_sv_release_all(struct mtk_cam_ctx *ctx)
+{
+	unsigned int id;
+
+	for_each_set_bit(id, &ctx->powered_sv, CAMSV_PIPELINE_NUM)
+		mtk_cam_sv_release(ctx, id);
+}
+
+/* The normal path indexes the context's pipes, special modes use HW IDs. */
+static int mtk_cam_sv_acquire(struct mtk_cam_ctx *ctx, unsigned int id)
+{
+	struct device *dev;
+	int ret;
+
+	if (id >= CAMSV_PIPELINE_NUM)
+		return -EINVAL;
+	dev = ctx->cam->sv.devs[id];
+	if (!dev)
+		return -ENODEV;
+	if (test_bit(id, &ctx->powered_sv))
+		return 0;
+
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret < 0)
+		return ret;
+
+	set_bit(id, &ctx->powered_sv);
+	return 0;
+}
+
 int mtk_cam_sv_dev_config(
 	struct mtk_cam_ctx *ctx,
 	unsigned int idx,
@@ -2073,11 +2088,11 @@ int mtk_cam_sv_dev_config(
 	struct device *dev = cam->dev;
 	struct mtkcam_ipi_input_param cfg_in_param;
 	struct v4l2_mbus_framefmt *mf;
-	struct device *dev_sv;
+	struct mtk_camsv_pipeline *pipe;
 	struct mtk_camsv_device *camsv_dev;
 	struct v4l2_format *img_fmt;
 	struct v4l2_format *size_img_fmt;
-	unsigned int i;
+	unsigned int id;
 	int ret, pad_idx;
 	int cfg_pixel_mode = pixelmode;
 
@@ -2137,60 +2152,56 @@ int mtk_cam_sv_dev_config(
 		dev_info(dev, "crop width(%d) is not the multiple of pixel mode(%d)\n",
 			cfg_in_param.in_crop.s.w, cfg_pixel_mode);
 
-	if (hw_scen & MTK_CAMSV_SUPPORTED_SPECIAL_HW_SCENARIO) {
-		pm_runtime_get_sync(cam->sv.devs[idx]);
-	} else {
-		ret = mtk_cam_sv_pipeline_config(ctx, idx, &cfg_in_param);
-		if (ret)
-			return ret;
-	}
+	if (hw_scen & MTK_CAMSV_SUPPORTED_SPECIAL_HW_SCENARIO)
+		id = idx;
+	else
+		id = ctx->sv_pipe[idx]->id - MTKCAM_SUBDEV_CAMSV_START;
 
-	if (hw_scen & MTK_CAMSV_SUPPORTED_SPECIAL_HW_SCENARIO) {
-		dev_sv = cam->sv.devs[idx];
-		if (dev_sv == NULL) {
-			dev_dbg(dev, "config camsv device not found\n");
-			return -EINVAL;
-		}
-		camsv_dev = dev_get_drvdata(dev_sv);
-		camsv_dev->pipeline = &cam->sv.pipelines[idx];
-		camsv_dev->pipeline->hw_scen = hw_scen;
-		camsv_dev->pipeline->master_pipe_id = ctx->pipe->id;
-		camsv_dev->pipeline->exp_order = exp_order;
-	} else {
-		dev_sv = mtk_cam_find_sv_dev(cam, ctx->used_sv_dev[idx]);
-		if (dev_sv == NULL) {
-			dev_dbg(dev, "config camsv device not found\n");
-			return -EINVAL;
-		}
-		camsv_dev = dev_get_drvdata(dev_sv);
-		for (i = 0; i < CAMSV_PIPELINE_NUM; i++)
-			if (cam->sv.pipelines[i].enabled_sv & 1<<camsv_dev->id) {
-				camsv_dev->pipeline = &cam->sv.pipelines[i];
-				break;
-			}
-		camsv_dev->pipeline->hw_scen = hw_scen;
-		camsv_dev->pipeline->master_pipe_id = 0;
-		camsv_dev->pipeline->exp_order = 0;
-	}
+	ret = mtk_cam_sv_acquire(ctx, id);
+	if (ret)
+		return ret;
 
-	/* reset enqueued status */
+	camsv_dev = dev_get_drvdata(cam->sv.devs[id]);
+	if (hw_scen & MTK_CAMSV_SUPPORTED_SPECIAL_HW_SCENARIO) {
+		pipe = &cam->sv.pipelines[id];
+		pipe->master_pipe_id = ctx->pipe->id;
+		pipe->exp_order = exp_order;
+	} else {
+		pipe = ctx->sv_pipe[idx];
+		pipe->enabled_sv = BIT(id);
+		ctx->used_sv_dev[idx] = pipe->enabled_sv;
+		pipe->master_pipe_id = 0;
+		pipe->exp_order = 0;
+	}
+	pipe->hw_scen = hw_scen;
+	camsv_dev->pipeline = pipe;
 	camsv_dev->is_enqueued = 0;
-	reset_msgfifo(camsv_dev);
 
-	mtk_cam_sv_tg_config(camsv_dev, &cfg_in_param);
+	ret = reset_msgfifo(camsv_dev);
+	if (ret)
+		goto release;
+	ret = mtk_cam_sv_tg_config(camsv_dev, &cfg_in_param);
+	if (ret)
+		goto release;
 	mtk_cam_sv_top_config(camsv_dev, &cfg_in_param);
-	mtk_cam_sv_dmao_config(camsv_dev, &cfg_in_param,
-				hw_scen, size_img_fmt->fmt.pix_mp.plane_fmt[0].bytesperline);
+	mtk_cam_sv_dmao_config(camsv_dev, &cfg_in_param, hw_scen,
+			       size_img_fmt->fmt.pix_mp.plane_fmt[0].bytesperline);
 	mtk_cam_sv_fbc_config(camsv_dev, &cfg_in_param);
 	mtk_cam_sv_tg_enable(camsv_dev, &cfg_in_param);
 	mtk_cam_sv_dmao_enable(camsv_dev, &cfg_in_param);
-	mtk_cam_sv_fbc_enable(camsv_dev, &cfg_in_param);
+	ret = mtk_cam_sv_fbc_enable(camsv_dev, &cfg_in_param);
+	if (ret)
+		goto release;
 
 	mtk_camsv_register_iommu_tf_callback(camsv_dev);
 
 	dev_info(dev, "camsv %d %s done\n", camsv_dev->id, __func__);
 
 	return 0;
+
+release:
+	mtk_cam_sv_release(ctx, id);
+	return ret;
 }
 
 int mtk_cam_sv_dev_stream_on(
@@ -2229,33 +2240,22 @@ int mtk_cam_sv_dev_stream_on(
 	}
 
 	if (streaming) {
-		/*
-		 * top_enable() only sets TG_VF_CON.VFDATA_EN when is_enqueued is
-		 * set. The CAMSV-only path sets it in mtk_cam_ctx_stream_on, but
-		 * a mixed raw+CAMSV ctx (seninf fan-out) streams CAMSV through
-		 * mtk_cam_stream_on()/the used_sv loop, which never does. Set it
-		 * here so the fan-out'd CAMSV TG actually produces VS.
+		/* Direct streams can receive the first QBUF after STREAMON.
+		 * Keep VF off until a buffer from this session is armed.
 		 */
-		camsv_dev->is_enqueued = 1;
+		if (!cam->camsv_only)
+			camsv_dev->is_enqueued = 1;
 		ret = mtk_cam_sv_top_enable(camsv_dev);
 		if (watchdog_scenario(ctx) && camsv_dev->is_enqueued &&
 			!(hw_scen & MTK_CAMSV_SUPPORTED_SPECIAL_HW_SCENARIO))
 			mtk_ctx_watchdog_start(ctx, 4,
 				camsv_dev->id + MTKCAM_SUBDEV_CAMSV_START);
-	}
-	else {
-		/* reset enqueued status */
-		camsv_dev->is_enqueued = 0;
+	} else {
 		if (watchdog_scenario(ctx) &&
-			!(hw_scen & MTK_CAMSV_SUPPORTED_SPECIAL_HW_SCENARIO))
-			mtk_ctx_watchdog_stop(ctx,
-				camsv_dev->id + MTKCAM_SUBDEV_CAMSV_START);
+		    !(hw_scen & MTK_CAMSV_SUPPORTED_SPECIAL_HW_SCENARIO))
+			mtk_ctx_watchdog_stop(ctx, camsv_dev->id + MTKCAM_SUBDEV_CAMSV_START);
 
-		ret = mtk_cam_sv_top_disable(camsv_dev) ||
-			mtk_cam_sv_fbc_disable(camsv_dev) ||
-			mtk_cam_sv_dmao_disable(camsv_dev) ||
-			mtk_cam_sv_tg_disable(camsv_dev);
-		pm_runtime_put_sync(camsv_dev->dev);
+		mtk_cam_sv_release(ctx, camsv_dev->id);
 	}
 
 	dev_info(dev, "camsv %d %s en(%d)\n", camsv_dev->id, __func__, streaming);
@@ -3172,8 +3172,6 @@ static int mtk_camsv_runtime_resume(struct device *dev)
 	if (ret)
 		return ret;
 
-	enable_irq(camsv_dev->irq);
-
 	dev_dbg(dev, "%s:enable clock\n", __func__);
 
 	for (i = 0; i < camsv_dev->num_clks; i++) {
@@ -3189,6 +3187,7 @@ static int mtk_camsv_runtime_resume(struct device *dev)
 		}
 	}
 	sv_reset(camsv_dev);
+	enable_irq(camsv_dev->irq);
 
 	return 0;
 }

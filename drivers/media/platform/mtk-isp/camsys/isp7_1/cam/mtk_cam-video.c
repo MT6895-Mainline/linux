@@ -57,7 +57,6 @@ MODULE_PARM_DESC(request_fd_echo,
 
 /* For end point race condition */
 #include <linux/platform_data/mtk_ccd.h>
-static struct mtk_ccd *g_ccd;
 
 /*
  * Note
@@ -98,6 +97,14 @@ int mtk_cam_dmao_xsize(int w, unsigned int ipi_fmt, int pixel_mode_shift)
 	const int bus_size	= mtk_cam_dma_bus_size(bpp, pixel_mode_shift, is_fg);
 
 	return ALIGN(bytes, bus_size);
+}
+
+static bool mtk_cam_direct_sv(struct mtk_cam_video_device *node)
+{
+	struct mtk_cam_device *cam = vb2_get_drv_priv(&node->vb2_q);
+
+	return cam->camsv_only && node->desc.dma_port == MTKCAM_IPI_CAMSV_MAIN_OUT &&
+		node->desc.id == MTK_CAMSV_MAIN_STREAM_OUT;
 }
 
 static int mtk_cam_vb2_queue_setup(struct vb2_queue *vq,
@@ -238,7 +245,8 @@ static int mtk_cam_vb2_buf_prepare(struct vb2_buffer *vb)
 	if (vb2_plane_size(vb, 0) < size) {
 		dev_info(vb->vb2_queue->dev, "plane size is too small:%lu<%u\n",
 			vb2_plane_size(vb, 0), size);
-		/* return -EINVAL; */
+		if (mtk_cam_direct_sv(node))
+			return -EINVAL;
 	}
 
 	if (V4L2_TYPE_IS_OUTPUT(vb->vb2_queue->type)) {
@@ -275,6 +283,12 @@ static void mtk_cam_vb2_buf_finish(struct vb2_buffer *vb)
 			__func__, node->desc.name);
 		for (plane = 0; plane < vb->num_planes; ++plane)
 			mtk_cam_vb2_sync_for_cpu(vb->planes[plane].mem_priv);
+	}
+
+	/* Direct Bayer capture has no private PDAF header to strip. */
+	if (mtk_cam_direct_sv(node)) {
+		vb2_set_plane_payload(vb, 0, node->active_fmt.fmt.pix_mp.plane_fmt[0].sizeimage);
+		return;
 	}
 
 	/*
@@ -369,6 +383,37 @@ static unsigned int count_pending_stream_nodes(struct mtk_cam_ctx *ctx,
 	return pending;
 }
 
+/* Request-less buffers can outlive the last entry on the request list. */
+static void mtk_cam_return_active_buffers(struct vb2_queue *vq, enum vb2_buffer_state state)
+{
+	struct vb2_buffer *vb;
+
+	list_for_each_entry(vb, &vq->queued_list, queued_entry)
+		if (vb->state == VB2_BUF_STATE_ACTIVE)
+			vb2_buffer_done(vb, state);
+}
+
+static void mtk_cam_sv_return_queued(struct mtk_cam_video_device *node)
+{
+	struct vb2_queue *vq = &node->vb2_q;
+	struct mtk_cam_device *cam = vb2_get_drv_priv(vq);
+	unsigned int pipe = node->uid.pipe_id;
+	unsigned int i;
+
+	/* No frame-done callback will visit the slots after failed STREAMON. */
+	for (i = 0; i < MTK_CAM_NO_REQ_NUM; i++) {
+		struct mtk_cam_request_stream_data *data;
+
+		data = mtk_cam_req_get_s_data(cam->no_req_req[pipe][i], pipe, 0);
+		if (!data)
+			continue;
+		mtk_cam_s_data_reset_vbuf(data, node->desc.id);
+		data->frame_seq_no = 0;
+	}
+	cam->no_req_seq[pipe] = 0;
+	mtk_cam_return_active_buffers(vq, VB2_BUF_STATE_QUEUED);
+}
+
 static int mtk_cam_vb2_start_streaming(struct vb2_queue *vq,
 				       unsigned int count)
 {
@@ -377,7 +422,8 @@ static int mtk_cam_vb2_start_streaming(struct vb2_queue *vq,
 	struct media_entity *entity = &node->vdev.entity;
 	struct mtk_cam_ctx *ctx = NULL;
 	struct device *dev = cam->dev;
-	int ret, is_first_ctx = 0;
+	struct mutex *lock = &cam->camsv_lock;
+	int ret;
 
 	/* check entity is linked */
 	if (!node->enabled) {
@@ -388,24 +434,26 @@ static int mtk_cam_vb2_start_streaming(struct vb2_queue *vq,
 		goto fail_return_buffer;
 	}
 
-	is_first_ctx = !cam->composer_cnt;
-	if (is_first_ctx) {
-		/* power on the remote proc device */
-		if (!cam->rproc_handle)  {
-			/* Get the remote proc device of composers */
-			cam->rproc_handle =
-				rproc_get_by_phandle(cam->rproc_phandle);
+	if (cam->camsv_only) {
+		if (!is_camsv_subdev(node->uid.pipe_id)) {
+			ret = -ENOLINK;
+			goto fail_return_buffer;
+		}
+	} else {
+		struct mtk_ccd *ccd;
+
+		if (!cam->rproc_handle) {
+			cam->rproc_handle = rproc_get_by_phandle(cam->rproc_phandle);
 			if (!cam->rproc_handle) {
-				dev_info(cam->dev,
-					"fail to get rproc_handle\n");
 				ret = -ENOLINK;
 				goto fail_return_buffer;
 			}
-			g_ccd = (struct mtk_ccd *)cam->rproc_handle->priv;
 		}
+		ccd = cam->rproc_handle->priv;
+		lock = ccd->ccd_open_mutex;
 	}
 
-	mutex_lock(g_ccd->ccd_open_mutex);
+	mutex_lock(lock);
 	/*
 	 * XAGA: vendor "subdev shares ctx" topology (downstream mtk_cam.c:
 	 * "PDAF's topology, camsv is the part of raw pipeline's ctx and we need
@@ -425,15 +473,17 @@ static int mtk_cam_vb2_start_streaming(struct vb2_queue *vq,
 	if (!ctx) {
 		if (!media_entity_is_streaming(entity)) {
 			ctx = mtk_cam_start_ctx(cam, node);
-			if (!ctx) {
-				mutex_unlock(g_ccd->ccd_open_mutex);
-				return -ENOLINK;
+			if (IS_ERR(ctx)) {
+				mutex_unlock(lock);
+				ret = PTR_ERR(ctx);
+				goto fail_return_buffer;
 			}
 		} else {
 			ctx = mtk_cam_find_ctx(cam, entity);
 			if (WARN_ON(!ctx)) {
-				mutex_unlock(g_ccd->ccd_open_mutex);
-				return -ENOLINK;
+				mutex_unlock(lock);
+				ret = -ENOLINK;
+				goto fail_return_buffer;
 			}
 		}
 	}
@@ -455,7 +505,7 @@ static int mtk_cam_vb2_start_streaming(struct vb2_queue *vq,
 				mtk_cam_dev_req_cleanup(ctx, node->uid.pipe_id,
 								VB2_BUF_STATE_QUEUED);
 				mtk_cam_stop_ctx(ctx, entity);
-				mutex_unlock(g_ccd->ccd_open_mutex);
+				mutex_unlock(lock);
 				return -EBUSY;
 			}
 		}
@@ -465,7 +515,7 @@ static int mtk_cam_vb2_start_streaming(struct vb2_queue *vq,
 	dev_info(dev, "%s:%s:ctx(%d): node:%d count info:%d/%d\n", __func__,
 		node->desc.name, ctx->stream_id, node->desc.id,
 		ctx->streaming_node_cnt, ctx->enabled_node_cnt);
-	mutex_unlock(g_ccd->ccd_open_mutex);
+	mutex_unlock(lock);
 
 	/*
 	 * XAGA mainline: the vendor gate (streaming_node_cnt ==
@@ -508,7 +558,8 @@ static int mtk_cam_vb2_start_streaming(struct vb2_queue *vq,
 			ctx->streaming_node_cnt--;
 			ctx->streaming_pipe &= ~(1 << node->uid.pipe_id);
 			cam->streaming_pipe &= ~(1 << node->uid.pipe_id);
-			return -ENOLINK;
+			ret = -ENOLINK;
+			goto fail_return_buffer;
 		}
 
 		dev_info(dev,
@@ -541,7 +592,8 @@ fail_destroy_session:
 	mtk_cam_dev_req_cleanup(ctx, node->uid.pipe_id, VB2_BUF_STATE_QUEUED);
 	mtk_cam_stop_ctx(ctx, entity);
 fail_return_buffer:
-	/* relese bufs by request */
+	if (cam->camsv_only)
+		mtk_cam_sv_return_queued(node);
 	return ret;
 }
 
@@ -661,6 +713,8 @@ static void mtk_cam_vb2_stop_streaming(struct vb2_queue *vq)
 		return;
 
 	mtk_cam_stop_ctx(ctx, &node->vdev.entity);
+	if (mtk_cam_direct_sv(node))
+		mtk_cam_return_active_buffers(vq, VB2_BUF_STATE_ERROR);
 }
 
 int is_mtk_format(u32 pixelformat)
@@ -1133,7 +1187,8 @@ static void mtk_cam_vb2_buf_queue(struct vb2_buffer *vb)
 			}
 		}
 
-		if (node->desc.id == MTK_RAW_MAIN_STREAM_SV_1_OUT) {
+		/* Only the vendor PDAF client needs a header ahead of the DMA payload. */
+		if (mtk_cam_direct_sv(node) || node->desc.id == MTK_RAW_MAIN_STREAM_SV_1_OUT) {
 			sv_frame_params->img_out.buf[0][0].iova = buf->daddr;
 		} else {
 #if PDAF_READY
@@ -1241,7 +1296,12 @@ static void mtk_cam_vb2_buf_queue(struct vb2_buffer *vb)
 		struct mtk_cam_ctx *ctx = mtk_cam_find_ctx(cam, &node->vdev.entity);
 
 		if (ctx && ctx->streaming) {
-			if (is_camsv_subdev(pipe_id))
+			/* libcamera may issue STREAMON before the first QBUF.
+			 * Joining the running list submits this buffer once.
+			 */
+			if (cam->camsv_only && !(req->flags & MTK_CAM_REQ_FLAG_IN_RUNNING))
+				mtk_cam_no_req_add_to_running(cam, req);
+			else if (is_camsv_subdev(pipe_id))
 				mtk_cam_sv_req_enqueue(ctx, req, 0);
 
 			/*
@@ -1940,6 +2000,19 @@ static void cal_image_pix_mp(unsigned int node_id,
 	}
 }
 
+static void mtk_cam_calc_video_format(struct mtk_cam_video_device *node,
+				      struct v4l2_pix_format_mplane *mp)
+{
+	bool direct = mtk_cam_direct_sv(node);
+
+	/* The direct CAMSV RAW path programs 8 pixels per cycle and a
+	 * 16-byte aligned DMA stride. It cannot honor an arbitrary pitch.
+	 */
+	if (direct)
+		mp->plane_fmt[0].bytesperline = 0;
+	cal_image_pix_mp(node->desc.id, mp, direct ? 3 : 0);
+}
+
 static int mtk_video_init_format(struct mtk_cam_video_device *video)
 {
 	struct mtk_cam_dev_node_desc *desc = &video->desc;
@@ -1961,13 +2034,7 @@ static int mtk_video_init_format(struct mtk_cam_video_device *video)
 	active->fmt.pix_mp.height = default_fmt->fmt.pix_mp.height;
 	active->fmt.pix_mp.num_planes = default_fmt->fmt.pix_mp.num_planes;
 
-	/**
-	 * Use the same pixel mode as s_fmt/try_fmt so that g_fmt always
-	 * agrees with them.  XAGA: 1-pixel-mode alignment for every node -
-	 * the CAMSV DMA stride is xsize rounded to an even byte count, not
-	 * the 8-pixel bus width (see mtk_cam_video_set_fmt()).
-	 */
-	cal_image_pix_mp(desc->id, &active->fmt.pix_mp, 0);
+	mtk_cam_calc_video_format(video, &active->fmt.pix_mp);
 
 	/**
 	 * TODO: to support multi-plane: for example, yuv or do it as
@@ -1993,6 +2060,10 @@ int mtk_cam_video_register(struct mtk_cam_video_device *video,
 	struct vb2_queue *q = &video->vb2_q;
 	unsigned int output = V4L2_TYPE_IS_OUTPUT(video->desc.buf_type);
 	int ret;
+
+	if (!video->desc.fmts)
+		return dev_err_probe(cam->dev, -EINVAL, "no default format for %s\n",
+				     video->desc.name);
 
 	if (video->desc.link_flags & MEDIA_LNK_FL_ENABLED)
 		video->enabled = true;
@@ -2488,18 +2559,7 @@ int mtk_cam_video_set_fmt(struct mtk_cam_video_device *node, struct v4l2_format 
 		try_fmt.fmt.pix_mp.plane_fmt[i].bytesperline =
 				f->fmt.pix_mp.plane_fmt[i].bytesperline;
 
-	/*
-	 * bytesperline & sizeimage calculation.
-	 *
-	 * XAGA: the CAMSV DMA stride is mtk_cam_sv_xsize_cal() (xsize bytes
-	 * per line) rounded up to an even number, whatever the SENINF pixel
-	 * mode is - it is not aligned to the 8-pixel bus width.  Advertising
-	 * the 8-pixel-mode stride here (which used to happen, 736 instead of
-	 * 726 bytes for the 580-wide PDAF image) made bytesused and
-	 * bytesperline larger than what the hardware actually wrote, so the
-	 * frame carried a stale tail and userspace used the wrong line pitch.
-	 */
-	cal_image_pix_mp(node->desc.id, &try_fmt.fmt.pix_mp, 0);
+	mtk_cam_calc_video_format(node, &try_fmt.fmt.pix_mp);
 
 	/* subsample */
 	if (node->desc.id >= MTK_RAW_MAIN_STREAM_OUT &&
@@ -2537,8 +2597,8 @@ int mtk_cam_video_set_fmt(struct mtk_cam_video_device *node, struct v4l2_format 
 	/* TODO: support camsv meta header */
 #if PDAF_READY
 	/* add header size for vc channel */
-	if (node->desc.dma_port == MTKCAM_IPI_CAMSV_MAIN_OUT &&
-		node->desc.id == MTK_CAMSV_MAIN_STREAM_OUT)
+	if (!cam->camsv_only && node->desc.dma_port == MTKCAM_IPI_CAMSV_MAIN_OUT &&
+	    node->desc.id == MTK_CAMSV_MAIN_STREAM_OUT)
 		try_fmt.fmt.pix_mp.plane_fmt[0].sizeimage +=
 		mtk_cam_get_meta_size(MTKCAM_IPI_CAMSV_MAIN_OUT);
 #endif

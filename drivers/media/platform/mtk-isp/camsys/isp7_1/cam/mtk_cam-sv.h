@@ -243,13 +243,8 @@ int mtk_camsv_register_entities(
 void mtk_camsv_unregister_entities(struct mtk_camsv *sv);
 int mtk_camsv_call_pending_set_fmt(struct v4l2_subdev *sd,
 				 struct v4l2_subdev_format *fmt);
-int mtk_cam_sv_select(
-	struct mtk_camsv_pipeline *pipe,
-	struct mtkcam_ipi_input_param *cfg_in_param);
 void sv_reset(struct mtk_camsv_device *dev);
-int mtk_cam_sv_pipeline_config(
-	struct mtk_cam_ctx *ctx, unsigned int idx,
-	struct mtkcam_ipi_input_param *cfg_in_param);
+void mtk_cam_sv_release_all(struct mtk_cam_ctx *ctx);
 struct device *mtk_cam_find_sv_dev(
 	struct mtk_cam_device *cam, unsigned int sv_mask);
 int mtk_cam_sv_dev_config(
@@ -283,6 +278,7 @@ int mtk_cam_sv_fbc_enable(
 	struct mtk_camsv_device *dev, struct mtkcam_ipi_input_param *cfg_in_param);
 
 int mtk_cam_sv_tg_disable(struct mtk_camsv_device *dev);
+void mtk_cam_sv_drain(struct mtk_camsv_device *dev);
 int mtk_cam_sv_top_disable(struct mtk_camsv_device *dev);
 int mtk_cam_sv_dmao_disable(struct mtk_camsv_device *dev);
 int mtk_cam_sv_fbc_disable(struct mtk_camsv_device *dev);
