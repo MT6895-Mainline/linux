@@ -14,6 +14,17 @@
 #include "mt6895-reg.h"
 #include "../common/mtk-base-afe.h"
 
+enum {
+	MTKAIF_PROTOCOL_1 = 0,
+	MTKAIF_PROTOCOL_2,
+	MTKAIF_PROTOCOL_2_CLK_P2,
+};
+
+enum {
+	MTK_AFE_ADDA_DL_GAIN_MUTE = 0,
+	MTK_AFE_ADDA_DL_GAIN_NORMAL = 0xf74f, /* -0.3 dB */
+};
+
 /* #define SKIP_SB */
 
 #if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
