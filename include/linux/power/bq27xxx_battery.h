@@ -60,6 +60,7 @@ struct bq27xxx_device_info {
 	u32 unseal_key;
 	struct bq27xxx_access_methods bus;
 	struct bq27xxx_reg_cache cache;
+	struct bq27xxx_charge_control *charge_control;
 	int charge_design_full;
 	int voltage_min_design;
 	int voltage_max_design;

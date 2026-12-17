@@ -1142,7 +1142,7 @@ static const struct kernel_param_ops param_ops_poll_interval = {
 static unsigned int poll_interval = 360;
 module_param_cb(poll_interval, &param_ops_poll_interval, &poll_interval, 0644);
 MODULE_PARM_DESC(poll_interval,
-		 "battery poll interval in seconds - 0 disables polling");
+		 "battery poll interval in seconds - 0 disables regular polling, not charge control");
 
 /*
  * Common code for BQ27xxx devices
@@ -1913,11 +1913,68 @@ static int bq27xxx_battery_current_and_status(
 	return 0;
 }
 
+/* Only the Rubens BQ28Z610 has a single, TCPM-managed charging path. */
+struct bq27xxx_charge_control {
+	int start;
+	int end;
+	bool inhibited;
+	bool sync_pending;
+	enum power_supply_property props[ARRAY_SIZE(bq28z610_props) + 2];
+};
+
+/* Called with di->lock held. */
+static int bq28z610_sync_charge(struct bq27xxx_device_info *di, bool inhibit)
+{
+	struct bq27xxx_charge_control *ctrl = di->charge_control;
+	union power_supply_propval val;
+	struct power_supply *charger;
+	int ret;
+
+	/*
+	 * The supplier can be rebound independently. Reassert the policy on
+	 * each control poll and let the charger skip confirmed writes.
+	 */
+	ctrl->sync_pending = true;
+	charger = power_supply_get_by_reference(dev_fwnode(di->dev), "power-supplies");
+	if (IS_ERR_OR_NULL(charger))
+		return charger ? PTR_ERR(charger) : -ENODEV;
+
+	val.intval = inhibit ? POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE :
+			       POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
+	ret = power_supply_set_property(charger, POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR, &val);
+	power_supply_put(charger);
+	if (!ret) {
+		ctrl->inhibited = inhibit;
+		ctrl->sync_pending = false;
+	}
+	return ret;
+}
+
+static int bq28z610_apply_thresholds(struct bq27xxx_device_info *di,
+				    int start, int end, int capacity)
+{
+	/* Keep the last successful state in the dead band. */
+	bool inhibit = di->charge_control->inhibited;
+
+	if (end == 100)
+		inhibit = false;
+	else if (capacity < 0 || capacity > 100)
+		return capacity < 0 ? capacity : -ENODATA;
+	else if (capacity >= end)
+		inhibit = true;
+	else if (capacity <= start)
+		inhibit = false;
+
+	return bq28z610_sync_charge(di, inhibit);
+}
+
 static void bq27xxx_battery_update_unlocked(struct bq27xxx_device_info *di)
 {
+	struct bq27xxx_charge_control *ctrl = di->charge_control;
 	union power_supply_propval status = di->last_status;
 	struct bq27xxx_reg_cache cache = {0, };
 	bool has_singe_flag = di->opts & BQ27XXX_O_ZERO;
+	unsigned int interval = READ_ONCE(poll_interval);
 
 	cache.flags = bq27xxx_read(di, BQ27XXX_REG_FLAGS, has_singe_flag);
 	if (di->chip == BQ27000 && (cache.flags & 0xff) == 0xff)
@@ -1943,10 +2000,30 @@ static void bq27xxx_battery_update_unlocked(struct bq27xxx_device_info *di)
 	if (memcmp(&di->cache, &cache, sizeof(cache)) != 0)
 		di->cache = cache;
 
+	if (ctrl && !di->removed && (ctrl->end < 100 || ctrl->sync_pending)) {
+		int ret;
+
+		/*
+		 * A failed FLAGS read leaves cache.capacity zero-initialized.
+		 * Reassert the last policy without making a new SOC decision.
+		 */
+		if (cache.flags < 0 || cache.capacity < 0 || cache.capacity > 100)
+			ret = bq28z610_sync_charge(di, ctrl->inhibited);
+		else
+			ret = bq28z610_apply_thresholds(di, ctrl->start, ctrl->end,
+						       cache.capacity);
+		if (ret)
+			dev_warn_ratelimited(di->dev, "charge control failed: %d\n", ret);
+
+		/* Charge control must run even when regular polling is off. */
+		if (ctrl->end < 100 || ctrl->sync_pending)
+			interval = min_not_zero(interval, 10U);
+	}
+
 	di->last_update = jiffies;
 
-	if (!di->removed && poll_interval > 0)
-		mod_delayed_work(system_percpu_wq, &di->work, poll_interval * HZ);
+	if (!di->removed && interval > 0)
+		mod_delayed_work(system_percpu_wq, &di->work, interval * HZ);
 }
 
 void bq27xxx_battery_update(struct bq27xxx_device_info *di)
@@ -2127,6 +2204,17 @@ static int bq27xxx_battery_get_property(struct power_supply *psy,
 	struct bq27xxx_device_info *di = power_supply_get_drvdata(psy);
 
 	mutex_lock(&di->lock);
+	if (psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD ||
+	    psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD) {
+		if (!di->charge_control)
+			ret = -EINVAL;
+		else if (psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD)
+			val->intval = di->charge_control->start;
+		else
+			val->intval = di->charge_control->end;
+		mutex_unlock(&di->lock);
+		return ret;
+	}
 	if (time_is_before_jiffies(di->last_update + 5 * HZ))
 		bq27xxx_battery_update_unlocked(di);
 	mutex_unlock(&di->lock);
@@ -2231,6 +2319,94 @@ static int bq27xxx_battery_get_property(struct power_supply *psy,
 	return ret;
 }
 
+static int bq28z610_set_property(struct power_supply *psy,
+				enum power_supply_property psp,
+				const union power_supply_propval *val)
+{
+	struct bq27xxx_device_info *di = power_supply_get_drvdata(psy);
+	struct bq27xxx_charge_control *ctrl = di->charge_control;
+	int start, end, capacity = 0, ret;
+
+	guard(mutex)(&di->lock);
+	if (di->removed)
+		return -ENODEV;
+	start = ctrl->start;
+	end = ctrl->end;
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+		if (val->intval < 0 || val->intval >= end)
+			return -EINVAL;
+		start = val->intval;
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
+		if (val->intval < 1 || val->intval > 100)
+			return -EINVAL;
+		end = val->intval;
+		start = min(start, end - 1);
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	/* Resetting to automatic charging does not require a gauge sample. */
+	if (end < 100) {
+		ret = bq27xxx_read(di, BQ27XXX_REG_FLAGS, false);
+		if (ret < 0)
+			return ret;
+		capacity = bq27xxx_battery_read_soc(di);
+	}
+	ret = bq28z610_apply_thresholds(di, start, end, capacity);
+	if (ret) {
+		/* A failed write may have reached the chip. Restore the old policy. */
+		if (ctrl->sync_pending)
+			mod_delayed_work(system_percpu_wq, &di->work, 0);
+		return ret;
+	}
+
+	ctrl->start = start;
+	ctrl->end = end;
+	power_supply_changed(psy);
+	mod_delayed_work(system_percpu_wq, &di->work, 0);
+	return 0;
+}
+
+static int bq28z610_property_is_writeable(struct power_supply *psy,
+					  enum power_supply_property psp)
+{
+	return psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD ||
+	       psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD;
+}
+
+static int bq28z610_init_charge_control(struct bq27xxx_device_info *di,
+				       struct power_supply_desc *desc)
+{
+	struct device_node *charger __free(device_node) =
+		of_parse_phandle(di->dev->of_node, "power-supplies", 0);
+	struct bq27xxx_charge_control *ctrl;
+	size_t n = ARRAY_SIZE(bq28z610_props);
+
+	if (!of_device_is_compatible(charger, "mediatek,mt6375-chg") ||
+	    !of_property_read_bool(charger, "mediatek,tcpm-managed"))
+		return 0;
+
+	ctrl = devm_kzalloc(di->dev, sizeof(*ctrl), GFP_KERNEL);
+	if (!ctrl)
+		return -ENOMEM;
+
+	ctrl->end = 100;
+	/* A previously bound gauge may have left the charger inhibited. */
+	ctrl->sync_pending = true;
+	memcpy(ctrl->props, bq28z610_props, sizeof(bq28z610_props));
+	ctrl->props[n++] = POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD;
+	ctrl->props[n++] = POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD;
+	di->charge_control = ctrl;
+	desc->properties = ctrl->props;
+	desc->num_properties = n;
+	desc->set_property = bq28z610_set_property;
+	desc->property_is_writeable = bq28z610_property_is_writeable;
+	return 0;
+}
+
 static void bq27xxx_external_power_changed(struct power_supply *psy)
 {
 	struct bq27xxx_device_info *di = power_supply_get_drvdata(psy);
@@ -2268,6 +2444,11 @@ int bq27xxx_battery_setup(struct bq27xxx_device_info *di)
 	psy_desc->num_properties = bq27xxx_chip_data[di->chip].props_size;
 	psy_desc->get_property = bq27xxx_battery_get_property;
 	psy_desc->external_power_changed = bq27xxx_external_power_changed;
+	if (di->chip == BQ28Z610 && of_machine_is_compatible("xiaomi,rubens")) {
+		ret = bq28z610_init_charge_control(di, psy_desc);
+		if (ret)
+			return ret;
+	}
 
 	/* Cancel the poll work after the power_supply is unregistered. */
 	ret = devm_delayed_work_autocancel(di->dev, &di->work,
@@ -2300,6 +2481,8 @@ void bq27xxx_battery_teardown(struct bq27xxx_device_info *di)
 	/* Set removed to avoid bq27xxx_battery_update() re-queuing the work */
 	mutex_lock(&di->lock);
 	di->removed = true;
+	if (di->charge_control && bq28z610_sync_charge(di, false))
+		dev_warn(di->dev, "failed to release charge inhibition\n");
 	mutex_unlock(&di->lock);
 }
 EXPORT_SYMBOL_GPL(bq27xxx_battery_teardown);
