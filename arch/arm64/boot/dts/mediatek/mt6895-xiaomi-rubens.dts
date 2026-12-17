@@ -625,6 +625,11 @@
 	};
 };
 
+/* The MT6375 is the only charging path populated on Rubens. */
+&bq28z610 {
+	power-supplies = <&xaga_managed_charger>;
+};
+
 &mt6375_tcpc {
 	connector {
 		ports {
