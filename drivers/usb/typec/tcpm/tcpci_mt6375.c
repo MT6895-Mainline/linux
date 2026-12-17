@@ -51,6 +51,7 @@ struct mt6375_priv {
 	struct device *dev;
 	struct regulator *vbus;
 	struct power_supply *charger;
+	int irq;
 	u32 default_current_limit;
 	bool vbus_on;
 	bool power_fault;
@@ -322,16 +323,11 @@ static irqreturn_t mt6375_irq_handler(int irq, void *dev_id)
     return tcpci_irq(priv->tcpci);
 }
 
-static void mt6375_unregister_tcpci_port(void *tcpci)
-{
-    tcpci_unregister_port(tcpci);
-}
-
 static int mt6375_tcpc_probe(struct platform_device *pdev)
 {
 	struct mt6375_priv *priv;
 	struct device *dev = &pdev->dev;
-	int irq, ret;
+	int ret;
 
 	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
 	if (!priv)
@@ -346,9 +342,9 @@ static int mt6375_tcpc_probe(struct platform_device *pdev)
 	if (!priv->tcpci_data.regmap)
 		return dev_err_probe(dev, -ENODEV, "Failed to get parent regmap\n");
 
-	irq = platform_get_irq_byname(pdev, "PD_IRQB");
-	if (irq < 0)
-		return irq;
+	priv->irq = platform_get_irq_byname(pdev, "PD_IRQB");
+	if (priv->irq < 0)
+		return priv->irq;
 
 	priv->tcpci_data.auto_discharge_disconnect = 1;
 	priv->tcpci_data.init = mt6375_tcpc_init;
@@ -380,26 +376,29 @@ static int mt6375_tcpc_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(priv->tcpci),
 				     "Failed to register tcpci port\n");
 
-	ret = devm_add_action_or_reset(dev, mt6375_unregister_tcpci_port,
-				       priv->tcpci);
-	if (ret)
-		return ret;
-
-	ret = devm_request_threaded_irq(dev, irq, NULL, mt6375_irq_handler,
-					IRQF_ONESHOT, dev_name(dev), priv);
-	if (ret)
+	ret = request_threaded_irq(priv->irq, NULL, mt6375_irq_handler,
+				   IRQF_ONESHOT, dev_name(dev), priv);
+	if (ret) {
+		tcpci_unregister_port(priv->tcpci);
 		return dev_err_probe(dev, ret, "Failed to request irq\n");
+	}
 
+	platform_set_drvdata(pdev, priv);
 	device_init_wakeup(dev, true);
-	dev_pm_set_wake_irq(dev, irq);
+	dev_pm_set_wake_irq(dev, priv->irq);
 
 	return 0;
 }
 
 static void mt6375_tcpc_remove(struct platform_device *pdev)
 {
-    dev_pm_clear_wake_irq(&pdev->dev);
-    device_init_wakeup(&pdev->dev, false);
+	struct mt6375_priv *priv = platform_get_drvdata(pdev);
+
+	dev_pm_clear_wake_irq(&pdev->dev);
+	device_init_wakeup(&pdev->dev, false);
+	/* TCPM releases managed PD data, so unregister before devres teardown. */
+	free_irq(priv->irq, priv);
+	tcpci_unregister_port(priv->tcpci);
 }
 
 static const struct of_device_id mt6375_tcpc_devid_table[] = {
