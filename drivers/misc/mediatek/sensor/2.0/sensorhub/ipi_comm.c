@@ -101,13 +101,15 @@ static int ipi_transfer_buffer(struct ipi_transfer *t)
 	spin_unlock_irqrestore(&hw_transfer_lock, flags);
 
 	ret = ipi_retry_transfer(hw->id, (void *)hw->tx, hw->tx_len);
-	if (ret < 0)
-		return ret;
+	if (!ret)
+		timeout = wait_for_completion_timeout(&hw->done,
+						      msecs_to_jiffies(100));
 
-	timeout = wait_for_completion_timeout(&hw->done,
-			msecs_to_jiffies(100));
+	/* Disarm the receive buffer on send errors as well as ACK timeouts. */
 	spin_lock_irqsave(&hw_transfer_lock, flags);
-	if (!timeout) {
+	if (ret) {
+		hw->count = ret;
+	} else if (!timeout) {
 		hw->count = -ETIMEDOUT;
 		pr_err_ratelimited("timeout %u %u %u %u %u\n",
 			hw->tx[0], hw->tx[1], hw->tx[2],
