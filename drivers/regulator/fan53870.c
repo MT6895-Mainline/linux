@@ -10,6 +10,8 @@
  *
  */
 
+#include <linux/delay.h>
+#include <linux/gpio/consumer.h>
 #include <linux/module.h>
 #include <linux/param.h>
 #include <linux/err.h>
@@ -417,10 +419,16 @@ static int fan53870_parse_regulator(struct regmap *regmap, struct device *dev)
 	return 0;
 }
 
+static void fan53870_disable_chip(void *data)
+{
+	gpiod_set_value_cansleep(data, 0);
+}
+
 static int fan53870_regulator_probe(struct i2c_client *client)
 {
 	int rc = 0;
 	unsigned int val = 0;
+	struct gpio_desc *enable;
 	struct regmap *regmap;
 
 	client->addr =  (FAN53870_SLAVE_ADDR >> 1);
@@ -439,6 +447,17 @@ static int fan53870_regulator_probe(struct i2c_client *client)
 				return r;
 			}
 		}
+	}
+
+	enable = devm_gpiod_get_optional(&client->dev, "enable", GPIOD_OUT_HIGH);
+	if (IS_ERR(enable))
+		return dev_err_probe(&client->dev, PTR_ERR(enable), "failed to get enable GPIO\n");
+	if (enable) {
+		rc = devm_add_action_or_reset(&client->dev, fan53870_disable_chip, enable);
+		if (rc)
+			return rc;
+		/* Wait for the chip to acknowledge I2C after HWEN goes high. */
+		usleep_range(20000, 21000);
 	}
 
 	regmap = devm_regmap_init_i2c(client, &fan53870_regmap_config);
@@ -494,4 +513,5 @@ static struct i2c_driver fan53870_regulator_driver = {
 };
 
 module_i2c_driver(fan53870_regulator_driver);
+MODULE_DESCRIPTION("ON Semiconductor FAN53870 camera PMIC");
 MODULE_LICENSE("GPL v2");
