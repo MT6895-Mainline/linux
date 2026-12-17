@@ -46,6 +46,7 @@
 #include "share_memory.h"
 #include "timesync.h"
 #include "sensorhub.h"
+#include "rubens-elliptic.h"
 
 /* Batch deepest allowed sampling period/latency, in nanoseconds. */
 #define SENSORHUB_MAX_DELAY	(1000000000LL)
@@ -661,6 +662,7 @@ static int sensorhub_ready_notifier_call(struct notifier_block *this,
 	/* A fast restart can coalesce STOP and READY into a single READY. */
 	cancel_work_sync(&dev->boot_work);
 	atomic_set(&dev->ready, 0);
+	rubens_elliptic_reset();
 	complete(&step_flush_done);
 	if (event)
 		queue_work(dev->wq, &dev->boot_work);
@@ -745,6 +747,8 @@ static int sensorhub_probe(struct platform_device *pdev)
 	if (ret < 0)
 		goto err_ready;
 
+	rubens_elliptic_init(&pdev->dev, &dev->ready);
+
 	debugfs_create_file("sensorhub_dbg", 0444, NULL, NULL,
 		&sensorhub_dbg_fops);
 
@@ -798,6 +802,7 @@ static void sensorhub_remove(struct platform_device *pdev)
 	cancel_work_sync(&dev->boot_work);
 	sensorhub_iio_exit();
 	atomic_set(&dev->ready, 0);
+	rubens_elliptic_reset();
 	complete(&step_flush_done);
 	sensorhub_hf_exit();
 	sensor_comm_notify_handler_unregister(SENS_COMM_NOTIFY_DATA_CMD);

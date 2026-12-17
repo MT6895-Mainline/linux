@@ -22,6 +22,7 @@
 
 #include "scp.h"
 #include "ipi_comm.h"
+#include "elliptic-ipi.h"
 
 struct ipi_controller {
 	spinlock_t lock;
@@ -52,16 +53,6 @@ static DEFINE_SPINLOCK(hw_transfer_lock);
 static bool handlers_ready;
 static uint8_t ctrl_payload[PIN_IN_SIZE_SENSOR_CTRL * MBOX_SLOT_SIZE];
 static uint8_t notify_payload[PIN_IN_SIZE_SENSOR_NOTIFY * MBOX_SLOT_SIZE];
-
-/*
- * The DT has to advertise IPI 39/40 (elliptic ultra) so that
- * mbox_setup_pin_table() assigns the sensor pins the same IRQ-status bits the
- * firmware uses. No Linux client consumes that channel, but an unregistered
- * pin_buf would trip mtk_mbox_isr()'s BUG_ON if the firmware ever sent on it,
- * so it gets a discard handler.
- */
-#define IPI_IN_ELLIPTIC_ULTRA_0 40
-static uint8_t elliptic_payload[16 * MBOX_SLOT_SIZE];
 
 static inline int ipi_retry_transfer(int id, void *tx, int tx_len)
 {
@@ -290,13 +281,6 @@ static int ipi_comm_notify_handler(unsigned int id, void *prdata,
 	return 0;
 }
 
-/* Accepted and dropped; see IPI_IN_ELLIPTIC_ULTRA_0 above. */
-static int ipi_comm_discard_handler(unsigned int id, void *prdata,
-		void *data, unsigned int len)
-{
-	return 0;
-}
-
 int get_ctrl_id(void)
 {
 	return IPI_OUT_SENSOR_CTRL;
@@ -364,14 +348,9 @@ int ipi_comm_register_handlers(void)
 		return ret;
 	}
 
+	/* Optional diagnostics must not block sensor startup. */
+	elliptic_ipi_register();
 	WRITE_ONCE(handlers_ready, true);
-
-	/* Best effort: keeps a stray elliptic message from tripping BUG_ON. */
-	ret = mtk_ipi_register(&scp_ipidev, IPI_IN_ELLIPTIC_ULTRA_0,
-		ipi_comm_discard_handler, NULL, elliptic_payload);
-	if (ret < 0 && ret != IPI_DUPLEX)
-		pr_warn("register ipi %u failed %d (non-fatal)\n",
-			IPI_IN_ELLIPTIC_ULTRA_0, ret);
 
 	pr_info("sensor IPI handlers registered (ctrl %u, notify %u)\n",
 		IPI_IN_SENSOR_CTRL, IPI_IN_SENSOR_NOTIFY);
@@ -386,6 +365,7 @@ bool ipi_comm_handlers_ready(void)
 void ipi_comm_exit(void)
 {
 	WRITE_ONCE(handlers_ready, false);
+	elliptic_ipi_unregister();
 	mtk_ipi_unregister(&scp_ipidev, IPI_IN_SENSOR_CTRL);
 	mtk_ipi_unregister(&scp_ipidev, IPI_IN_SENSOR_NOTIFY);
 	flush_workqueue(controller.workqueue);
