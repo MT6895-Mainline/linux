@@ -154,9 +154,11 @@ static int mt6375_tcpm_apply_sink(struct mt6375_chg_data *ddata)
 		goto fault;
 	ret = mt6375_chg_field_set(ddata, F_BUCK_EN, 1);
 	if (!ret)
-		ret = mt6375_chg_field_set(ddata, F_CHG_EN, 1);
+		ret = mt6375_chg_field_set(ddata, F_CHG_EN,
+					   !ddata->charge_inhibited);
 	if (ret)
 		goto fault;
+	ddata->charge_uncertain = false;
 	atomic_set(&ddata->attach, 1);
 	return 0;
 fault:
@@ -166,14 +168,54 @@ fault:
 	return ret;
 }
 
+/* Keep the negotiated input limit and buck converter under TCPM control. */
+static int mt6375_tcpm_charge_behaviour(struct mt6375_chg_data *ddata, int mode)
+{
+	bool inhibit;
+	int ret;
+
+	if (!of_machine_is_compatible("xiaomi,rubens"))
+		return -EOPNOTSUPP;
+	if (mode != POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO &&
+	    mode != POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE)
+		return -EINVAL;
+
+	inhibit = mode == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE;
+	if (ddata->power_fault)
+		return -EIO;
+	if (!ddata->charge_uncertain && ddata->charge_inhibited == inhibit)
+		return 0;
+
+	/* Remember the request while detached or sourcing, without enabling a sink. */
+	if (ddata->sink_requested && ddata->sink_limit_ua >= 100000 &&
+	    !ddata->source_enabled && atomic_read(&ddata->attach)) {
+		ret = mt6375_chg_field_set(ddata, F_CHG_EN, !inhibit);
+		if (ret) {
+			/* An I2C error can follow a completed CHG_EN write. */
+			ddata->charge_uncertain = true;
+			return ret;
+		}
+	}
+	ddata->charge_uncertain = false;
+	WRITE_ONCE(ddata->charge_inhibited, inhibit);
+	return 0;
+}
+
 static int mt6375_tcpm_set_property(struct mt6375_chg_data *ddata,
 				    enum power_supply_property psp,
 				    const union power_supply_propval *val)
 {
+	bool notify = true;
 	int ret;
 
 	mutex_lock(&ddata->power_lock);
 	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		/* Unchanged polls must not trigger another external_power_changed. */
+		notify = ddata->charge_uncertain || ddata->charge_inhibited !=
+			(val->intval == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE);
+		ret = mt6375_tcpm_charge_behaviour(ddata, val->intval);
+		break;
 	case POWER_SUPPLY_PROP_ONLINE:
 		if (val->intval != 0 && val->intval != 1) {
 			ret = -EINVAL;
@@ -205,7 +247,7 @@ static int mt6375_tcpm_set_property(struct mt6375_chg_data *ddata,
 		break;
 	}
 	mutex_unlock(&ddata->power_lock);
-	if (!ret)
+	if (!ret && notify)
 		power_supply_changed(ddata->psy);
 	return ret;
 }
