@@ -282,11 +282,57 @@ void hf_device_unregister(struct hf_device *device)
 }
 EXPORT_SYMBOL_GPL(hf_device_unregister);
 
+/*
+ * The firmware can enumerate a different set on each boot. Validate the
+ * complete replacement before publishing it. Keep unchanged types visible
+ * to lockless REGISTER_STATUS queries throughout the update.
+ */
+static int hf_manager_set_sensors(struct hf_device *device,
+		struct sensor_info *list, unsigned int count, bool replace)
+{
+	DECLARE_BITMAP(old, SENSOR_TYPE_SENSOR_MAX) = {};
+	DECLARE_BITMAP(next, SENSOR_TYPE_SENSOR_MAX) = {};
+	unsigned int i, type;
+
+	lockdep_assert_held(&hfcore.manager_lock);
+	if (replace) {
+		for (i = 0; i < device->support_size; i++)
+			__set_bit(device->support_list[i].sensor_type, old);
+	}
+
+	for (i = 0; i < count; i++) {
+		type = list[i].sensor_type;
+		if (type >= SENSOR_TYPE_SENSOR_MAX || !list[i].gain)
+			return -EINVAL;
+		if (__test_and_set_bit(type, next) ||
+		    (!test_bit(type, old) && test_bit(type, sensor_list_bitmap)))
+			return -EBUSY;
+	}
+
+	device->support_list = list;
+	device->support_size = count;
+	for_each_set_bit(type, old, SENSOR_TYPE_SENSOR_MAX)
+		if (!test_bit(type, next))
+			clear_bit(type, sensor_list_bitmap);
+	for_each_set_bit(type, next, SENSOR_TYPE_SENSOR_MAX)
+		set_bit(type, sensor_list_bitmap);
+	return 0;
+}
+
+/* The caller keeps the published array valid until replacement or teardown. */
+int hf_manager_update_sensors(struct hf_device *device,
+		struct sensor_info *list, unsigned int count)
+{
+	guard(mutex)(&hfcore.manager_lock);
+	if (!device || !device->manager || !list)
+		return -EINVAL;
+	return hf_manager_set_sensors(device, list, count, true);
+}
+EXPORT_SYMBOL_GPL(hf_manager_update_sensors);
+
 int hf_manager_create(struct hf_device *device)
 {
-	uint8_t sensor_type = 0;
-	int i = 0, err = 0;
-	uint32_t gain = 0;
+	int err;
 	struct hf_manager *manager = NULL;
 
 	if (!device || !device->dev_name ||
@@ -323,27 +369,15 @@ int hf_manager_create(struct hf_device *device)
 		kthread_init_work(&manager->io_kthread_work,
 			hf_manager_io_kthread_work);
 
-	for (i = 0; i < device->support_size; ++i) {
-		sensor_type = device->support_list[i].sensor_type;
-		gain = device->support_list[i].gain;
-		if (unlikely(sensor_type >= SENSOR_TYPE_SENSOR_MAX || !gain)) {
-			pr_err("Device:%s register failed, %u invalid gain\n",
-				device->dev_name, sensor_type);
-			err = -EINVAL;
-			goto out_err;
-		}
-		if (test_and_set_bit(sensor_type, sensor_list_bitmap)) {
-			pr_err("Device:%s register failed, %u repeat\n",
-				device->dev_name, sensor_type);
-			err = -EBUSY;
-			goto out_err;
-		}
-	}
-
 	INIT_LIST_HEAD(&manager->list);
 	mutex_lock(&manager->core->manager_lock);
-	list_add(&manager->list, &manager->core->manager_list);
+	err = hf_manager_set_sensors(device, device->support_list,
+				     device->support_size, false);
+	if (!err)
+		list_add(&manager->list, &manager->core->manager_list);
 	mutex_unlock(&manager->core->manager_lock);
+	if (err)
+		goto out_err;
 
 	mutex_lock(&manager->core->device_lock);
 	manager->hf_dev->ready = true;
@@ -359,24 +393,16 @@ EXPORT_SYMBOL_GPL(hf_manager_create);
 
 void hf_manager_destroy(struct hf_manager *manager)
 {
-	uint8_t sensor_type = 0;
-	int i = 0;
-	struct hf_device *device = NULL;
+	struct hf_device *device;
+	unsigned int i;
 
 	if (!manager || !manager->hf_dev || !manager->hf_dev->support_list)
 		return;
 
 	device = manager->hf_dev;
-	for (i = 0; i < device->support_size; ++i) {
-		sensor_type = device->support_list[i].sensor_type;
-		if (unlikely(sensor_type >= SENSOR_TYPE_SENSOR_MAX)) {
-			pr_err("Device:%s unregister failed, %u exceed max\n",
-				device->dev_name, sensor_type);
-			continue;
-		}
-		clear_bit(sensor_type, sensor_list_bitmap);
-	}
 	mutex_lock(&manager->core->manager_lock);
+	for (i = 0; i < device->support_size; i++)
+		clear_bit(device->support_list[i].sensor_type, sensor_list_bitmap);
 	list_del(&manager->list);
 	mutex_unlock(&manager->core->manager_lock);
 	if (device->device_poll == HF_DEVICE_IO_POLLING)
@@ -389,6 +415,7 @@ void hf_manager_destroy(struct hf_manager *manager)
 	while (test_bit(HF_MANAGER_IO_IN_PROGRESS, &manager->flags))
 		cpu_relax();
 
+	device->manager = NULL;
 	kfree(manager);
 }
 EXPORT_SYMBOL_GPL(hf_manager_destroy);

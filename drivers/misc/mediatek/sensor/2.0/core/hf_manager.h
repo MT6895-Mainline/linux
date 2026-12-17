@@ -145,6 +145,8 @@ static inline void *hf_device_get_private_data(struct hf_device *device)
 int hf_device_register(struct hf_device *device);
 void hf_device_unregister(struct hf_device *device);
 int hf_manager_create(struct hf_device *device);
+int hf_manager_update_sensors(struct hf_device *device,
+		struct sensor_info *list, unsigned int count);
 void hf_manager_destroy(struct hf_manager *manager);
 int hf_device_register_manager_create(struct hf_device *device);
 void hf_device_unregister_manager_destroy(struct hf_device *device);
