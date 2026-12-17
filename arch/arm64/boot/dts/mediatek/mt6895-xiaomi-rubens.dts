@@ -612,7 +612,8 @@
 
 &speaker_amp_l {
 	goodix,dynamic-tdm;
-	irq-gpio = <&pio 20 GPIO_ACTIVE_HIGH>;
+	/* GPIO20 switches IMX582 AVDD2. The TFA9874 driver polls without IRQ. */
+	/delete-property/ irq-gpio;
 	/delete-property/ spk-sw-gpio;
 };
 

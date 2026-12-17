@@ -1,58 +1,100 @@
 // SPDX-License-Identifier: GPL-2.0 OR MIT
 /*
- * The inherited board DTS includes Xaga's camera wiring. Drop its
- * endpoints, I2C clients and pin groups before describing Rubens.
+ * Rubens shares CSI ports, MCLKs, resets and the FAN53870 with the
+ * inherited graph. The camera modules and their power sequences differ.
+ * Wiring follows Xiaomi's rubens_mt6895_camera_v4l2.dtsi.
  */
-/delete-node/ &seninf_csi_port_0;
-/delete-node/ &seninf_csi_port_1;
-/delete-node/ &seninf_csi_port_2;
-/delete-node/ &seninf_csi_port_3;
 
-/delete-node/ &sensor0;
-/delete-node/ &sensor1;
-/delete-node/ &sensor2;
-/delete-node/ &sensor3;
-/delete-node/ &mtk_camera_eeprom0;
-/delete-node/ &mtk_camera_eeprom1;
-/delete-node/ &mtk_camera_eeprom2;
-/delete-node/ &mtk_camera_eeprom3;
-/delete-node/ &main_camera_lens;
-/delete-node/ &fan53870_pm;
+/ {
+	aliases {
+		i2c2 = &i2c2;
+		i2c4 = &i2c4;
+		i2c8 = &i2c8;
+	};
 
-/delete-node/ &camera_pins_cam0_mclk_off;
-/delete-node/ &camera_pins_cam0_mclk_2ma;
-/delete-node/ &camera_pins_cam0_mclk_4ma;
-/delete-node/ &camera_pins_cam0_mclk_6ma;
-/delete-node/ &camera_pins_cam0_mclk_8ma;
-/delete-node/ &camera_pins_cam0_rst_0;
-/delete-node/ &camera_pins_cam0_rst_1;
-/delete-node/ &camera_pins_cam0_avdd_0;
-/delete-node/ &camera_pins_cam0_avdd_1;
-/delete-node/ &camera_pins_cam0_dvdd_0;
-/delete-node/ &camera_pins_cam0_dvdd_1;
-/delete-node/ &camera_pins_cam1_mclk_off;
-/delete-node/ &camera_pins_cam1_mclk_2ma;
-/delete-node/ &camera_pins_cam1_mclk_4ma;
-/delete-node/ &camera_pins_cam1_mclk_6ma;
-/delete-node/ &camera_pins_cam1_mclk_8ma;
-/delete-node/ &camera_pins_cam1_rst_0;
-/delete-node/ &camera_pins_cam1_rst_1;
-/delete-node/ &camera_pins_cam2_mclk_off;
-/delete-node/ &camera_pins_cam2_mclk_2ma;
-/delete-node/ &camera_pins_cam2_mclk_4ma;
-/delete-node/ &camera_pins_cam2_mclk_6ma;
-/delete-node/ &camera_pins_cam2_mclk_8ma;
-/delete-node/ &camera_pins_cam2_rst_0;
-/delete-node/ &camera_pins_cam2_rst_1;
-/delete-node/ &camera_pins_cam2_dovdd_0;
-/delete-node/ &camera_pins_cam2_dovdd_1;
-/delete-node/ &camera_pins_cam3_mclk_off;
-/delete-node/ &camera_pins_cam3_mclk_2ma;
-/delete-node/ &camera_pins_cam3_mclk_4ma;
-/delete-node/ &camera_pins_cam3_mclk_6ma;
-/delete-node/ &camera_pins_cam3_mclk_8ma;
-/delete-node/ &camera_pins_cam3_rst_0;
-/delete-node/ &camera_pins_cam3_rst_1;
-/delete-node/ &camera_pins_default;
+	vcam_ldo: regulator-vcam {
+		compatible = "regulator-fixed";
+		regulator-name = "vcam_ldo";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+		gpio = <&pio 158 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+};
+
+/* On Rubens the camera LDO enable is wired to GPIO164, not an RT5133. */
+&rt5133 {
+	status = "disabled";
+};
+
+&fan53870_pm {
+	enable-gpios = <&pio 164 GPIO_ACTIVE_HIGH>;
+};
+
+/* The direct sensor path has no camera composer daemon. */
+&remoteproc_ccd {
+	status = "disabled";
+};
+
+&camisp {
+	/delete-property/ mediatek,ccd;
+	/* Direct Bayer capture through the existing ISP7.1 media graph. */
+	mediatek,camsv-only;
+};
+
+&pio {
+	cam0_avdd2_off: cam0-avdd2-off {
+		pins {
+			pinmux = <PINMUX_GPIO20__FUNC_GPIO20>;
+			output-low;
+		};
+	};
+
+	cam0_avdd2_on: cam0-avdd2-on {
+		pins {
+			pinmux = <PINMUX_GPIO20__FUNC_GPIO20>;
+			output-high;
+		};
+	};
+};
+
+&seninf_csi_port_0 {
+	/delete-property/ seninf_dphy_settle_delay_dt;
+	/delete-property/ dphy_settle_delay_dt;
+	/delete-property/ settle_delay_ck;
+	/delete-property/ hs_trail_parameter;
+};
+
+&seninf_csi_port_2 {
+	/delete-property/ seninf_dphy_settle_delay_dt;
+	/delete-property/ dphy_settle_delay_dt;
+	/delete-property/ settle_delay_ck;
+	/delete-property/ hs_trail_parameter;
+};
+
+&sensor0 {
+	sensor-names = "rubensimx582_mipi_raw";
+	avdd1-supply = <&vcam_ldo>;
+	pinctrl-names = "mclk_off", "mclk_2mA", "mclk_4mA", "mclk_6mA",
+			"mclk_8mA", "rst_low", "rst_high", "avdd_off", "avdd_on",
+			"dvdd_off", "dvdd_on", "avdd2_off", "avdd2_on";
+	pinctrl-11 = <&cam0_avdd2_off>;
+	pinctrl-12 = <&cam0_avdd2_on>;
+};
+
+&sensor1 {
+	sensor-names = "rubensimx596_mipi_raw";
+	avdd1-supply = <&vcam_ldo>;
+};
+
+&sensor2 {
+	sensor-names = "rubensgc02m1_mipi_raw";
+};
+
+&sensor3 {
+	sensor-names = "rubenss5k4h7_mipi_raw";
+	avdd1-supply = <&vcam_ldo>;
+};
+
 /* The inherited KTD2687 flash uses GPIO119 in the high state. */
 /delete-node/ &ktd2687_pins_hwen_low;
