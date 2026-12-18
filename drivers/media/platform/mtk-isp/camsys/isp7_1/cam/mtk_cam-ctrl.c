@@ -35,6 +35,7 @@
 #include "mtk_camera-v4l2-controls.h"
 #include "mtk_camera-videodev2.h"
 #include "mtk_cam-trace.h"
+#include "rubens-pdaf.h"
 
 
 #include "frame_sync_camsys.h"
@@ -3011,6 +3012,7 @@ static void mtk_camsys_raw_frame_start(struct mtk_raw_device *raw_dev,
 		spin_unlock(&ctx->processing_buffer_list.lock);
 		spin_unlock(&ctx->composed_buffer_list.lock);
 		base_addr = buf_entry->buffer.iova;
+		rubens_apply_pd(ctx, buf_entry->s_data);
 		apply_cq(raw_dev, 0, base_addr,
 			buf_entry->cq_desc_size,
 			buf_entry->cq_desc_offset,
@@ -3110,6 +3112,7 @@ void mtk_camsys_composed_delay_enque(struct mtk_raw_device *raw_dev,
 		ctx->processing_buffer_list.cnt++;
 		base_addr = buf_entry->buffer.iova;
 		spin_lock(&sensor_ctrl->camsys_state_lock);
+		rubens_apply_pd(ctx, buf_entry->s_data);
 		apply_cq(raw_dev, 0, base_addr,
 			buf_entry->cq_desc_size,
 			buf_entry->cq_desc_offset,

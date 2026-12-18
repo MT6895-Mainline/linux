@@ -46,6 +46,7 @@
 #include "mtk_camera-videodev2.h"
 #include "mtk_cam-hsf.h"
 #include "mtk_cam-trace.h"
+#include "rubens-pdaf.h"
 #include "mtk_cam-ufbc-def.h"
 
 #ifdef CAMSYS_TF_DUMP_71_1
@@ -4926,6 +4927,7 @@ static int isp_composer_handle_ack(struct mtk_cam_device *cam,
 				 buf_entry->sub_cq_desc_size,
 				 buf_entry->sub_cq_desc_offset,
 				 ctx->pipe->enabled_raw);
+		rubens_apply_pd(ctx, buf_entry->s_data);
 		apply_cq(raw_dev, 1, buf_entry->buffer.iova,
 			 buf_entry->cq_desc_size,
 			 buf_entry->cq_desc_offset,

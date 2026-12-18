@@ -21,6 +21,7 @@
 
 #include "mtk_cam_vb2-dma-contig.h"
 #include "mtk_cam-trace.h"
+#include "rubens-pdaf.h"
 
 /* XAGA: 1 = fill frame_params.img_outs[] for the raw YUV outputs
  * (YUVO_1..5, RZH1N2TO_1..3, DRZS4NO_1..3) when their buffers are queued.
@@ -1166,7 +1167,7 @@ static void mtk_cam_vb2_buf_queue(struct vb2_buffer *vb)
 		 * previous one), and the CAMSV base is a per-frame shadow
 		 * register, so the next VS latches it.
 		 */
-		if (!is_no_req) {
+		if (!is_no_req && !rubens_request_pd(pipe_id, node->desc.id)) {
 			struct mtk_cam_ctx *sv_ctx =
 				mtk_cam_find_ctx(cam, &node->vdev.entity);
 
