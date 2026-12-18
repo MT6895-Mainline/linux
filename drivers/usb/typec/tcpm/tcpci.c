@@ -692,6 +692,20 @@ static int tcpci_init(struct tcpc_dev *tcpc)
 			return ret;
 	}
 
+	/*
+	 * Vendor init may have reset the TCPC, which latches the fault
+	 * status (and re-asserts the FAULT alert).  Clear it again before
+	 * clearing ALERT.
+	 */
+	ret = regmap_read(tcpci->regmap, TCPC_FAULT_STATUS, &reg);
+	if (ret < 0)
+		return ret;
+	if (reg) {
+		ret = regmap_write(tcpci->regmap, TCPC_FAULT_STATUS, reg);
+		if (ret < 0)
+			return ret;
+	}
+
 	/* Clear all events */
 	ret = tcpci_write16(tcpci, TCPC_ALERT, 0xffff);
 	if (ret < 0)
@@ -770,14 +784,34 @@ irqreturn_t tcpci_irq(struct tcpci *tcpci)
 	int irq_ret;
 	int rx_ret;
 	unsigned int raw;
+	bool tcpc_reset = false;
 
 	ret = tcpci_read16(tcpci, TCPC_ALERT, &status);
 	if (ret)
 		return IRQ_NONE;
-	irq_ret = status & tcpci->alert_mask;
+	irq_ret = status & (tcpci->alert_mask | TCPC_ALERT_FAULT);
 
 process_status:
 	rx_ret = 0;
+	tcpc_reset = false;
+	if (status & TCPC_ALERT_FAULT) {
+		/*
+		 * Fault status bits are latch-until-cleared and keep the FAULT
+		 * alert bit asserted.  Leaving them set keeps the ALERT pin
+		 * stuck high, which can prevent the next interrupt from ever
+		 * being delivered.  Clear them before acknowledging ALERT.
+		 */
+		ret = regmap_read(tcpci->regmap, TCPC_FAULT_STATUS, &raw);
+		if (ret)
+			return IRQ_NONE;
+		if (raw) {
+			ret = regmap_write(tcpci->regmap, TCPC_FAULT_STATUS, raw);
+			if (ret)
+				return IRQ_NONE;
+			if (raw & TCPC_FAULT_STATUS_ALL_REG_RST_TO_DEFAULT)
+				tcpc_reset = true;
+		}
+	}
 	/*
 	 * Clear alert status for everything except RX_STATUS, which shouldn't
 	 * be cleared until we have successfully retrieved message.
@@ -796,10 +830,13 @@ process_status:
 		 * has reset.
 		 */
 		if (raw == 0xff)
-			tcpm_tcpc_reset(tcpci->port);
+			tcpc_reset = true;
 		else
 			tcpm_vbus_change(tcpci->port);
 	}
+
+	if (tcpc_reset)
+		tcpm_tcpc_reset(tcpci->port);
 
 	if (status & TCPC_ALERT_RX_STATUS) {
 		struct pd_message msg = {};
@@ -853,7 +890,7 @@ process_status:
 	if (ret)
 		return IRQ_RETVAL(irq_ret);
 
-	if (status & tcpci->alert_mask)
+	if (status & (tcpci->alert_mask | TCPC_ALERT_FAULT))
 		goto process_status;
 
 	return IRQ_RETVAL(irq_ret);
