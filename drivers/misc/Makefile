@@ -78,3 +78,4 @@ obj-$(CONFIG_XIAOMI_SIMTRAY)		+= simtray.o
 obj-$(CONFIG_XAGA_PLATFORM_PROFILE)	+= xaga-platform-profile.o
 obj-$(CONFIG_MTK_CMDQ_MBOX_EXT)	+= mediatek/
 obj-$(CONFIG_MTK_COMBO)		+= mediatek/
+obj-$(CONFIG_MTK_APUSYS_MT6895)	+= mediatek/

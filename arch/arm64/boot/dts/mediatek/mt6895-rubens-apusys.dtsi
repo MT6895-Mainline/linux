@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Copyright (c) 2021 MediaTek Inc.
+ * MT6895 APUSYS 3.0, based on the Xiaomi Android mt6895.dts.
+ * LK loads and protects the RV firmware before entering Linux.
+ */
+
+&mt6368 {
+	regulators {
+		apu_buck: VBUCK4 {};
+	};
+};
+
+/ {
+	devinfo {
+		apu_segment: segment@78 {
+			reg = <0x78 0x4>;
+		};
+	};
+
+	apu_data: apu-data {
+		compatible = "mediatek,mt6895-apu-data";
+		iommus = <&apu_iommu1 M4U_LARB34_APU_DATA>;
+	};
+};
+
+&soc {
+	apu_iommu0_bank1: iommu@19011000 {
+		compatible = "mediatek,common-apu-iommu0-bank1";
+		mediatek,bank-id = <1>;
+		reg = <0x19011000 0x1000>;
+		interrupts = <GIC_SPI 548 IRQ_TYPE_LEVEL_HIGH 0>;
+	};
+
+	apu_iommu0_bank2: iommu@19012000 {
+		compatible = "mediatek,common-apu-iommu0-bank2";
+		mediatek,bank-id = <2>;
+		reg = <0x19012000 0x1000>;
+		interrupts = <GIC_SPI 549 IRQ_TYPE_LEVEL_HIGH 0>;
+	};
+
+	apu_iommu0_bank3: iommu@19013000 {
+		compatible = "mediatek,common-apu-iommu0-bank3";
+		mediatek,bank-id = <3>;
+		reg = <0x19013000 0x1000>;
+		interrupts = <GIC_SPI 550 IRQ_TYPE_LEVEL_HIGH 0>;
+	};
+
+	apu_iommu0_bank4: iommu@19014000 {
+		compatible = "mediatek,common-apu-iommu0-bank4";
+		mediatek,bank-id = <4>;
+		reg = <0x19014000 0x1000>;
+		interrupts = <GIC_SPI 551 IRQ_TYPE_LEVEL_HIGH 0>;
+	};
+
+	apu_iommu0: iommu@19010000 {
+		compatible = "mediatek,mt6895-apu-iommu0";
+		reg = <0x19010000 0x1000>;
+		mediatek,iommu_banks = <&apu_iommu0_bank1 &apu_iommu0_bank2
+					&apu_iommu0_bank3 &apu_iommu0_bank4>;
+		interrupts = <GIC_SPI 547 IRQ_TYPE_LEVEL_HIGH 0>;
+		power-domains = <&spm MT6895_POWER_DOMAIN_APU>;
+		#iommu-cells = <1>;
+	};
+
+	apu_iommu1_bank1: iommu@19016000 {
+		compatible = "mediatek,common-apu-iommu1-bank1";
+		mediatek,bank-id = <1>;
+		reg = <0x19016000 0x1000>;
+		interrupts = <GIC_SPI 553 IRQ_TYPE_LEVEL_HIGH 0>;
+	};
+
+	apu_iommu1_bank2: iommu@19017000 {
+		compatible = "mediatek,common-apu-iommu1-bank2";
+		mediatek,bank-id = <2>;
+		reg = <0x19017000 0x1000>;
+		interrupts = <GIC_SPI 554 IRQ_TYPE_LEVEL_HIGH 0>;
+	};
+
+	apu_iommu1_bank3: iommu@19018000 {
+		compatible = "mediatek,common-apu-iommu1-bank3";
+		mediatek,bank-id = <3>;
+		reg = <0x19018000 0x1000>;
+		interrupts = <GIC_SPI 555 IRQ_TYPE_LEVEL_HIGH 0>;
+	};
+
+	apu_iommu1_bank4: iommu@19019000 {
+		compatible = "mediatek,common-apu-iommu1-bank4";
+		mediatek,bank-id = <4>;
+		reg = <0x19019000 0x1000>;
+		interrupts = <GIC_SPI 556 IRQ_TYPE_LEVEL_HIGH 0>;
+	};
+
+	apu_iommu1: iommu@19015000 {
+		compatible = "mediatek,mt6895-apu-iommu1";
+		reg = <0x19015000 0x1000>;
+		mediatek,iommu_banks = <&apu_iommu1_bank1 &apu_iommu1_bank2
+					&apu_iommu1_bank3 &apu_iommu1_bank4>;
+		interrupts = <GIC_SPI 552 IRQ_TYPE_LEVEL_HIGH 0>;
+		power-domains = <&spm MT6895_POWER_DOMAIN_APU>;
+		#iommu-cells = <1>;
+	};
+
+	apu@190e1000 {
+		compatible = "mediatek,mt6895-apusys-rv";
+		reg = <0x190e1000 0x1000>, <0x190f0000 0x1000>;
+		reg-names = "mbox", "rpc";
+		interrupts = <GIC_SPI 539 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 592 IRQ_TYPE_LEVEL_HIGH 0>;
+		interrupt-names = "wdt", "mbox";
+		vapu-supply = <&apu_buck>;
+		nvmem-cells = <&apu_segment>;
+		nvmem-cell-names = "segment";
+		iommus = <&apu_iommu0 M4U_LARB34_APU_CODE>;
+		mediatek,data = <&apu_data>;
+	};
+};

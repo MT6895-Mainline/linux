@@ -23,6 +23,7 @@
 
 #include "mt6895-xiaomi-xaga.dts"
 #include "mt6895-rubens-camera.dtsi"
+#include "mt6895-rubens-apusys.dtsi"
 
 / {
 	model = "Xiaomi Redmi K50";

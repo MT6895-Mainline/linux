@@ -9,3 +9,13 @@ source "drivers/misc/mediatek/sensor/2.0/Kconfig"
 source "drivers/misc/mediatek/mtk-interconnect/Kconfig"
 
 source "drivers/misc/mediatek/cam_cal/Kconfig"
+
+config MTK_APUSYS_MT6895
+	tristate "MediaTek MT6895 APUSYS accelerator"
+	depends on ARM64 && OF && MTK_IOMMU_MT6895 && PM && REGULATOR
+	depends on NVMEM_MTK_DEVINFO && MTK_SCPSYS_MT6895
+	depends on DMA_SHARED_BUFFER && SYNC_FILE && DMABUF_HEAPS_SYSTEM
+	help
+	  Host interface for the MT6895 secure APU firmware loaded by LK.
+	  Provides the APUSYS middleware v2 device for MDLA workloads.
+	  The first open of /dev/apusys starts the remote processor.

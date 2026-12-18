@@ -40,6 +40,7 @@
 #include <../misc/mediatek/iommu/iommu_debug.h>
 #endif
 
+#include <linux/soc/mediatek/mt6895-apu.h>
 #include "mtk_iommu_mt6895.h"
 
 #define REG_MMU_PT_BASE_ADDR			0x000
@@ -641,7 +642,8 @@ static const struct mtk_iommu_iova_region mt6895_multi_dom_mm[] = {
  * 3.LK_RESV:        0x1_0600_0000~0x1_07FF_FFFF(32MB)
  */
 static const struct mtk_iommu_iova_region mt6895_multi_dom_apu[] = {
-	{ .iova_base = SZ_4K, .size = (SZ_4G * 4 - SZ_4K), .type = NORMAL},/*0. APU_DATA */
+	/* The allocator must never enter bank 4's secure low 512 MiB. */
+	{ .iova_base = SZ_512M, .size = (SZ_4G * 4 - SZ_512M), .type = NORMAL},/*0. APU_DATA */
 	{ .iova_base = SZ_4K, .size = (SZ_512M - SZ_4K), .type = SECURE}, /* 1,APU_SECURE:512M */
 	{ .iova_base = SZ_1G, .size = (SZ_1G * 3ULL), .type = NORMAL}, /* 2,APU_CODE:3GB */
 	{ .iova_base = 0x106000000ULL, .size = SZ_32M, .type = NORMAL}, /* 3,LK_RESV:32MB */
@@ -1818,6 +1820,43 @@ static void mtk_iommu_set_dev_dma(struct device *dev)
 	dma_set_max_seg_size(dev, (unsigned int)DMA_BIT_MASK(34));
 }
 
+int mt6895_apu_iommu_get(struct device *client)
+{
+	struct mtk_iommu_data *data = dev_iommu_priv_get(client);
+	int ret;
+
+	if (!data || data->plat_data->iommu_type != APU_IOMMU ||
+	    !data->m4u_dom || !data->dev->pm_domain)
+		return -ENODEV;
+
+	ret = pm_runtime_resume_and_get(data->dev);
+	if (ret < 0)
+		return ret;
+
+	/* Firmware saves and restores both M4Us over APU deep idle. */
+	if (!data->apu_initialized) {
+		ret = mtk_iommu_hw_init(data);
+		if (ret) {
+			pm_runtime_put_sync(data->dev);
+			return ret;
+		}
+		writel(data->m4u_dom->cfg.arm_v7s_cfg.ttbr & MMU_PT_ADDR_MASK,
+		       data->base + REG_MMU_PT_BASE_ADDR);
+		mtk_iommu_mau_init(data);
+		data->apu_initialized = true;
+	}
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mt6895_apu_iommu_get);
+
+void mt6895_apu_iommu_put(struct device *client)
+{
+	struct mtk_iommu_data *data = dev_iommu_priv_get(client);
+
+	pm_runtime_put_sync(data->dev);
+}
+EXPORT_SYMBOL_GPL(mt6895_apu_iommu_put);
+
 static int mtk_iommu_attach_device(struct iommu_domain *domain,
 				   struct device *dev, struct iommu_domain *old)
 {
@@ -1850,6 +1889,17 @@ static int mtk_iommu_attach_device(struct iommu_domain *domain,
 		pr_info("%s, set mtk_iommu_domain, data:(%d,%d), tab_id:%d\n",
 			__func__, data->plat_data->iommu_type,
 			data->plat_data->iommu_id, dom->tab_id);
+	}
+
+	/*
+	 * APU power is sequenced by secure firmware, outside the dummy
+	 * scpsys domain. DMA attachment can happen before the first wake.
+	 * Set up the shared page table now, defer MMIO until RPC is ready.
+	 */
+	if (data->plat_data->iommu_type == APU_IOMMU) {
+		data->m4u_dom = dom;
+		mtk_iommu_set_dev_dma(dev);
+		goto out_unlock;
 	}
 
 	if (!data->m4u_dom) { /* Initialize the M4U HW */
@@ -3629,7 +3679,7 @@ static const struct mtk_iommu_plat_data mt6895_data_mdp = {
 static const struct mtk_iommu_plat_data mt6895_data_apu0 = {
 	.m4u_plat	= M4U_MT6895,
 	.flags          = HAS_SUB_COMM | TLB_SYNC_EN | IOMMU_SEC_BK_EN |
-			  GET_DOM_ID_LEGACY | IOVA_34_EN | LINK_WITH_APU | IOMMU_MAU_EN |
+			  GET_DOM_ID_LEGACY | IOVA_34_EN | IOMMU_MAU_EN |
 			  PM_OPS_SKIP,
 	.hw_list        = &apu_iommu_list,
 	.inv_sel_reg    = REG_MMU_INV_SEL_GEN2,
@@ -3646,7 +3696,7 @@ static const struct mtk_iommu_plat_data mt6895_data_apu0 = {
 static const struct mtk_iommu_plat_data mt6895_data_apu1 = {
 	.m4u_plat	= M4U_MT6895,
 	.flags          = HAS_SUB_COMM | TLB_SYNC_EN | IOMMU_SEC_BK_EN |
-			  GET_DOM_ID_LEGACY | IOVA_34_EN | LINK_WITH_APU | IOMMU_MAU_EN |
+			  GET_DOM_ID_LEGACY | IOVA_34_EN | IOMMU_MAU_EN |
 			  PM_OPS_SKIP,
 	.hw_list        = &apu_iommu_list,
 	.inv_sel_reg    = REG_MMU_INV_SEL_GEN2,
@@ -3788,6 +3838,8 @@ static const struct mtk_iommu_plat_data mt8192_data = {
 };
 
 static const struct of_device_id mtk_iommu_of_ids[] = {
+	{ .compatible = "mediatek,mt6895-apu-iommu0", .data = &mt6895_data_apu0 },
+	{ .compatible = "mediatek,mt6895-apu-iommu1", .data = &mt6895_data_apu1 },
 { .compatible = "mediatek,mt6895-disp-iommu", .data = &mt6895_data_disp},
 { .compatible = "mediatek,mt6895-mdp-iommu", .data = &mt6895_data_mdp},
 {}
