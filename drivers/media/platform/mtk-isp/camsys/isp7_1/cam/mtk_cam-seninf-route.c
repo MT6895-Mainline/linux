@@ -276,56 +276,28 @@ static int get_vcinfo_by_pad_fmt(struct seninf_ctx *ctx)
 }
 
 #ifdef SENINF_VC_ROUTING
-#define has_op(master, op) \
-	(master->ops && master->ops->op)
-#define call_op(master, op) \
-	(has_op(master, op) ? master->ops->op(master) : 0)
-
-/* Copy the one value to another. */
-static void ptr_to_ptr(struct v4l2_ctrl *ctrl,
-		       union v4l2_ctrl_ptr from, union v4l2_ctrl_ptr to)
+/*
+ * These two sensor controls are standalone volatile U32 arrays. The V4L2
+ * core owns p_new for the entire control lifetime. Never redirect it to
+ * SENINF storage (in particular a frame descriptor on the caller's stack).
+ */
+static int read_sensor_ctrl(struct v4l2_ctrl *ctrl, void *dst, size_t size)
 {
-	if (ctrl == NULL) {
-		pr_info("%s ctrl == NULL\n", __func__);
-		return;
-	}
-	memcpy(to.p, from.p, ctrl->elems * ctrl->elem_size);
-}
+	int ret = -EINVAL;
 
-/* Copy the current value to the new value */
-static void cur_to_new(struct v4l2_ctrl *ctrl)
-{
-	if (ctrl == NULL) {
-		pr_info("%s ctrl == NULL\n", __func__);
-		return;
-	}
-	ptr_to_ptr(ctrl, ctrl->p_cur, ctrl->p_new);
-}
+	v4l2_ctrl_lock(ctrl);
+	if (ctrl->ncontrols != 1 || ctrl->type != V4L2_CTRL_TYPE_U32 ||
+	    !ctrl->is_array || ctrl->elems * ctrl->elem_size != size ||
+	    !(ctrl->flags & V4L2_CTRL_FLAG_VOLATILE) ||
+	    !ctrl->ops || !ctrl->ops->g_volatile_ctrl)
+		goto out;
 
-/* Helper function to get a single control */
-static int get_ctrl(struct v4l2_ctrl *ctrl)
-{
-	struct v4l2_ctrl *master = ctrl->cluster[0];
-	int ret = 0;
-	int i;
-
-	if (ctrl->flags & V4L2_CTRL_FLAG_WRITE_ONLY) {
-		pr_info("%s ctrl->flags&V4L2_CTRL_FLAG_WRITE_ONLY\n",
-			__func__);
-		return -EACCES;
-	}
-
-	v4l2_ctrl_lock(master);
-	if (ctrl->flags & V4L2_CTRL_FLAG_VOLATILE) {
-		pr_info("%s master->ncontrols:%d",
-			__func__, master->ncontrols);
-		for (i = 0; i < master->ncontrols; i++) {
-			cur_to_new(master->cluster[i]);
-		}
-		ret = call_op(master, g_volatile_ctrl);
-	}
-	v4l2_ctrl_unlock(master);
-
+	memcpy(ctrl->p_new.p, ctrl->p_cur.p, size);
+	ret = ctrl->ops->g_volatile_ctrl(ctrl);
+	if (!ret)
+		memcpy(dst, ctrl->p_new.p, size);
+out:
+	v4l2_ctrl_unlock(ctrl);
 	return ret;
 }
 
@@ -348,9 +320,7 @@ int mtk_cam_seninf_get_csi_param(struct seninf_ctx *ctx)
 	}
 	memset(csi_param, 0, sizeof(struct mtk_csi_param));
 
-	ctrl->p_new.p = csi_param;
-
-	ret = get_ctrl(ctrl);
+	ret = read_sensor_ctrl(ctrl, csi_param, sizeof(*csi_param));
 	dev_info(ctx->dev, "%s get_ctrl ret:%d %d|%d|%d|%d|%d|%d\n", __func__,
 		ret, csi_param->cphy_settle,
 		csi_param->dphy_clk_settle,
@@ -359,14 +329,14 @@ int mtk_cam_seninf_get_csi_param(struct seninf_ctx *ctx)
 		csi_param->not_fixed_trail_settle,
 		csi_param->legacy_phy);
 
-	return 0;
+	return ret;
 }
 
 int mtk_cam_seninf_get_vcinfo(struct seninf_ctx *ctx)
 {
 	int ret = 0;
 	int i, grp, grp_metadata, raw_cnt;
-	struct mtk_mbus_frame_desc fd;
+	struct mtk_mbus_frame_desc fd = {};
 	struct seninf_vcinfo *vcinfo = &ctx->vcinfo;
 	struct seninf_vc *vc;
 	int desc;
@@ -381,13 +351,13 @@ int mtk_cam_seninf_get_vcinfo(struct seninf_ctx *ctx)
 	if (!ctrl) {
 		dev_info(ctx->dev, "%s, no V4L2_CID_MTK_FRAME_DESC %s\n",
 			__func__, sensor_sd->name);
+		return get_vcinfo_by_pad_fmt(ctx);
 	}
 
-	ctrl->p_new.p = &fd;
-
-	ret = get_ctrl(ctrl);
-
-	if (ret || fd.type != MTK_MBUS_FRAME_DESC_TYPE_CSI2 || !fd.num_entries) {
+	ret = read_sensor_ctrl(ctrl, &fd, sizeof(fd));
+	if (ret || fd.type != MTK_MBUS_FRAME_DESC_TYPE_CSI2 || !fd.num_entries ||
+	    fd.num_entries > ARRAY_SIZE(fd.entry) ||
+	    fd.num_entries > ARRAY_SIZE(vcinfo->vc)) {
 		dev_info(ctx->dev, "%s get_ctrl ret:%d num_entries:%d type:%d\n", __func__,
 			ret, fd.num_entries, fd.type);
 		return get_vcinfo_by_pad_fmt(ctx);
@@ -570,7 +540,7 @@ int mtk_cam_seninf_get_vcinfo(struct seninf_ctx *ctx)
 					       NULL, &raw_fmt);
 			if (ret) {
 				dev_info(ctx->dev, "no get_fmt in %s\n",
-					ctx->sensor_sd);
+					ctx->sensor_sd->name);
 				ctx->fmt[vc->out_pad].format.code =
 					get_mbus_format_by_dt(vc->dt);
 			} else {
