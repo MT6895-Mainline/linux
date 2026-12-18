@@ -21,6 +21,10 @@
 #include "imgsensor-glue/imgsensor-glue.h"
 #include "virt-sensor/virt-sensor-entry.h"
 
+#if IS_ENABLED(CONFIG_XIAOMI_RUBENS)
+#include "rubens-calibration.h"
+#endif
+
 #undef E
 #define E(__x__) (__x__##_entry)
 #define EXTERN_IMGSENSOR_SUBDRVS extern struct subdrv_entry \
@@ -353,6 +357,10 @@ static int search_sensor(struct adaptor_ctx *ctx)
 		if (ret)
 			return ret;
 		ret = subdrv_call(ctx, get_id, &sensor_id);
+#if IS_ENABLED(CONFIG_XIAOMI_RUBENS)
+		if (!ret)
+			rubens_read_calibration(ctx);
+#endif
 		adaptor_hw_power_off(ctx);
 		if (!ret) {
 			dev_info(ctx->dev, "sensor %s found\n",
@@ -1250,6 +1258,11 @@ static int imgsensor_probe(struct i2c_client *client)
 
 	/* init subdev */
 	v4l2_i2c_subdev_init(&ctx->sd, client, &imgsensor_subdev_ops);
+
+#if IS_ENABLED(CONFIG_XIAOMI_RUBENS)
+	if (ctx->rubens_cal && devm_device_add_group(dev, &rubens_cal_group))
+		dev_warn(dev, "Rubens camera calibration unavailable\n");
+#endif
 	ctx->sd.internal_ops = &imgsensor_internal_ops;
 	ctx->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
 	ctx->pad.flags = MEDIA_PAD_FL_SOURCE;

@@ -31,6 +31,7 @@
 	enable-gpios = <&pio 164 GPIO_ACTIVE_HIGH>;
 };
 
+#ifndef RUBENS_FULL_ISP
 /* The direct sensor path has no camera composer daemon. */
 &remoteproc_ccd {
 	status = "disabled";
@@ -41,6 +42,7 @@
 	/* Direct Bayer capture through the existing ISP7.1 media graph. */
 	mediatek,camsv-only;
 };
+#endif
 
 &pio {
 	cam0_avdd2_off: cam0-avdd2-off {
@@ -73,6 +75,7 @@
 };
 
 &sensor0 {
+	xiaomi,calibration-eeprom = <&mtk_camera_eeprom0>;
 	sensor-names = "rubensimx582_mipi_raw";
 	avdd1-supply = <&vcam_ldo>;
 	pinctrl-names = "mclk_off", "mclk_2mA", "mclk_4mA", "mclk_6mA",
@@ -83,15 +86,18 @@
 };
 
 &sensor1 {
+	xiaomi,calibration-eeprom = <&mtk_camera_eeprom1>;
 	sensor-names = "rubensimx596_mipi_raw";
 	avdd1-supply = <&vcam_ldo>;
 };
 
 &sensor2 {
+	xiaomi,calibration-eeprom = <&mtk_camera_eeprom2>;
 	sensor-names = "rubensgc02m1_mipi_raw";
 };
 
 &sensor3 {
+	xiaomi,calibration-eeprom = <&mtk_camera_eeprom3>;
 	sensor-names = "rubenss5k4h7_mipi_raw";
 	avdd1-supply = <&vcam_ldo>;
 };

@@ -57,6 +57,9 @@ struct adaptor_hw_ops {
 };
 
 struct adaptor_ctx {
+#if IS_ENABLED(CONFIG_XIAOMI_RUBENS)
+	struct rubens_calibration *rubens_cal;
+#endif
 	struct mutex mutex;
 	struct i2c_client *i2c_client;
 	struct device *dev;

@@ -196,3 +196,8 @@ always-y += mt6895-xiaomi-rubens.dtb
 else
 always-y += mt6895-xiaomi-xaga.dtb
 endif
+
+# Keep the embedded and standalone Rubens camera graphs in sync.
+ifeq ($(RUBENS_FULL_ISP),1)
+$(obj)/mt6895-xiaomi-rubens.dtb: dtc_cpp_flags += -DRUBENS_FULL_ISP
+endif
