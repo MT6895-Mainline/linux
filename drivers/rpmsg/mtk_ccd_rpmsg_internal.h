@@ -29,6 +29,7 @@ struct mtk_ccd_queue {
 struct mtk_ccd_params {
 	struct list_head list_entry;
 	struct ccd_worker_item worker_obj;
+	struct ccd_session_files files;
 };
 
 struct mtk_ccd_rpmsg_endpoint {

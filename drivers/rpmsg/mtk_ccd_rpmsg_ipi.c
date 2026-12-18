@@ -4,6 +4,7 @@
 
 #include <linux/clk.h>
 #include <linux/err.h>
+#include <linux/file.h>
 #include <linux/slab.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -44,10 +45,10 @@ void ccd_ipi_unregister(struct platform_device *pdev, enum ccd_ipi_id id)
 }
 EXPORT_SYMBOL_GPL(ccd_ipi_unregister);
 
-int rpmsg_ccd_ipi_send(struct mtk_rpmsg_rproc_subdev *mtk_subdev,
-		       struct mtk_ccd_rpmsg_endpoint *mept,
-		       const void *buf, unsigned int len, unsigned int wait)
+static int ccd_queue_message(struct mtk_ccd_rpmsg_endpoint *mept, const void *buf,
+			     unsigned int len, const struct ccd_session_files *files)
 {
+	struct mtk_rpmsg_rproc_subdev *mtk_subdev = mept->mtk_subdev;
 	struct mtk_ccd *ccd = platform_get_drvdata(mtk_subdev->pdev);
 	struct mtk_ccd_params *ccd_params = kzalloc(sizeof(*ccd_params),
 						    GFP_KERNEL);
@@ -55,6 +56,15 @@ int rpmsg_ccd_ipi_send(struct mtk_rpmsg_rproc_subdev *mtk_subdev,
 
 	if (!ccd_params)
 		return -ENOMEM;
+	if (len > sizeof(ccd_params->worker_obj.sbuf)) {
+		kfree(ccd_params);
+		return -EMSGSIZE;
+	}
+	if (files) {
+		ccd_params->files = *files;
+		get_file(files->work);
+		get_file(files->msg);
+	}
 
 	ccd_params->worker_obj.src = mept->mchinfo.chinfo.src;
 	ccd_params->worker_obj.id = mept->mchinfo.id;
@@ -101,7 +111,26 @@ int rpmsg_ccd_ipi_send(struct mtk_rpmsg_rproc_subdev *mtk_subdev,
 
 	return ret;
 }
+
+int rpmsg_ccd_ipi_send(struct mtk_rpmsg_rproc_subdev *mtk_subdev,
+		       struct mtk_ccd_rpmsg_endpoint *mept,
+		       const void *buf, unsigned int len, unsigned int wait)
+{
+	return ccd_queue_message(mept, buf, len, NULL);
+}
 EXPORT_SYMBOL_GPL(rpmsg_ccd_ipi_send);
+
+int ccd_send_session(struct rpmsg_endpoint *ept, const void *data, unsigned int len,
+		     const struct ccd_session_files *files)
+{
+	if (!ept || !files->work || !files->msg || len < sizeof(u32) ||
+	    files->work_offset > len - sizeof(u32) ||
+	    files->msg_offset > len - sizeof(u32))
+		return -EINVAL;
+
+	return ccd_queue_message(to_mtk_rpmsg_endpoint(ept), data, len, files);
+}
+EXPORT_SYMBOL_GPL(ccd_send_session);
 
 void ccd_master_destroy(struct mtk_ccd *ccd,
 			struct ccd_master_status_item *master_obj)
@@ -223,8 +252,8 @@ void ccd_master_listen(struct mtk_ccd *ccd,
 }
 EXPORT_SYMBOL_GPL(ccd_master_listen);
 
-int ccd_worker_read(struct mtk_ccd *ccd,
-		     struct ccd_worker_item *read_obj)
+int ccd_worker_read(struct mtk_ccd *ccd, struct ccd_worker_item *read_obj,
+		    struct ccd_session_files *files)
 {
 	int ret;
 	struct mtk_ccd_params *ccd_params;
@@ -332,6 +361,7 @@ int ccd_worker_read(struct mtk_ccd *ccd,
 	spin_unlock(&mept->pending_sendq.queue_lock);
 
 	memcpy(read_obj, &ccd_params->worker_obj, sizeof(*read_obj));
+	*files = ccd_params->files;
 	kfree(ccd_params);
 	dev_info(ccd->dev,
 		 "XAGA-CCD worker_read: got src=%d id=%d len=%u\n",

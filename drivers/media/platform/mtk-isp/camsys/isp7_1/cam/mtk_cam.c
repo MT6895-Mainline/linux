@@ -11,6 +11,7 @@
 #include <linux/timer.h>
 #include <linux/vmalloc.h>
 
+#include <linux/dma-buf.h>
 #include <linux/platform_data/mtk_ccd.h>
 #include <linux/pm_runtime.h>
 #include <linux/remoteproc.h>
@@ -5893,7 +5894,18 @@ int isp_composer_create_session(struct mtk_cam_ctx *ctx)
 	session_data->msg_buf.ccd_fd = ctx->buf_pool.msg_buf_fd;
 	session_data->msg_buf.size = ctx->buf_pool.msg_buf_size;
 
-	ret = rpmsg_send(ctx->rpmsg_dev->rpdev.ept, &event, sizeof(event));
+	if (IS_ENABLED(CONFIG_XIAOMI_RUBENS) && of_machine_is_compatible("xiaomi,rubens")) {
+		const struct ccd_session_files files = {
+			.work = ctx->buf_pool.working_buf_dmabuf->file,
+			.msg = ctx->buf_pool.msg_buf_dmabuf->file,
+			.work_offset = offsetof(struct mtkcam_ipi_event, session_data.workbuf.ccd_fd),
+			.msg_offset = offsetof(struct mtkcam_ipi_event, session_data.msg_buf.ccd_fd),
+		};
+
+		ret = ccd_send_session(ctx->rpmsg_dev->rpdev.ept, &event, sizeof(event), &files);
+	} else {
+		ret = rpmsg_send(ctx->rpmsg_dev->rpdev.ept, &event, sizeof(event));
+	}
 	dev_dbg(cam->dev,
 		"%s: rpmsg_send id: %d, cq_buf(fd:%d,sz:%d, msg_buf(fd:%d,sz%d) ret(%d)\n",
 		__func__, event.cmd_id, session_data->workbuf.ccd_fd,

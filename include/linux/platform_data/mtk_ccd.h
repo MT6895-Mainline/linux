@@ -125,8 +125,20 @@ void ccd_master_listen(struct mtk_ccd *ccd,
 void ccd_master_destroy(struct mtk_ccd *ccd,
 			struct ccd_master_status_item *master_obj);
 
-int ccd_worker_read(struct mtk_ccd *ccd,
-		     struct ccd_worker_item *read_obj);
+/* Optional pair of DMA-BUF file references carried by a session message.
+ * Offsets refer to the two u32 fd fields in ccd_worker_item.sbuf. */
+struct ccd_session_files {
+	struct file *work;
+	struct file *msg;
+	unsigned int work_offset;
+	unsigned int msg_offset;
+};
+
+struct rpmsg_endpoint;
+int ccd_send_session(struct rpmsg_endpoint *ept, const void *data, unsigned int len,
+		     const struct ccd_session_files *files);
+int ccd_worker_read(struct mtk_ccd *ccd, struct ccd_worker_item *read_obj,
+		    struct ccd_session_files *files);
 
 void ccd_worker_write(struct mtk_ccd *ccd,
 		      struct ccd_worker_item *write_obj);

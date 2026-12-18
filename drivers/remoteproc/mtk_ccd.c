@@ -2,6 +2,8 @@
 //
 // Copyright (c) 2018 MediaTek Inc.
 
+#include <linux/of.h>
+#include <linux/file.h>
 #include <linux/compat.h>
 #include <linux/dma-mapping.h>
 #include <linux/module.h>
@@ -175,6 +177,12 @@ static int ccd_open(struct inode *inode,
 
 	mutex_lock(&g_ccd_open_mutex);
 
+	/* The in-process Rubens composer owns a single RPMsg event queue.
+	 * A second listener could consume the first one's session messages. */
+	if (ccd_user_cnt && of_machine_is_compatible("xiaomi,rubens")) {
+		mutex_unlock(&g_ccd_open_mutex);
+		return -EBUSY;
+	}
 	ccd_user_cnt++;
 	if (ccd_user_cnt > 1) {
 		dev_info(ccd->dev, "%s: ccd_user_cnt(%d) > 1. Do nothing.\n",
@@ -213,6 +221,29 @@ static int ccd_release(struct inode *inode,
 	return ret;
 }
 
+/* Install session descriptors in the reader, never the STREAMON caller.
+ * No fd is visible until both reservations and the copy have succeeded. */
+static int ccd_deliver_session(struct ccd_worker_item *work, void __user *user,
+			       const struct ccd_session_files *files)
+{
+	struct file *wb __free(fput) = files->work;
+	struct file *msg __free(fput) = files->msg;
+	CLASS(get_unused_fd, wb_fd)(O_CLOEXEC);
+	CLASS(get_unused_fd, msg_fd)(O_CLOEXEC);
+
+	if (wb_fd < 0)
+		return wb_fd;
+	if (msg_fd < 0)
+		return msg_fd;
+	memcpy(work->sbuf + files->work_offset, &wb_fd, sizeof(wb_fd));
+	memcpy(work->sbuf + files->msg_offset, &msg_fd, sizeof(msg_fd));
+	if (copy_to_user(user, work, sizeof(*work)))
+		return -EFAULT;
+	fd_install(take_fd(wb_fd), no_free_ptr(wb));
+	fd_install(take_fd(msg_fd), no_free_ptr(msg));
+	return 0;
+}
+
 static long ccd_unlocked_ioctl(struct file *filp, unsigned int cmd,
 			       unsigned long arg)
 {
@@ -248,16 +279,21 @@ static long ccd_unlocked_ioctl(struct file *filp, unsigned int cmd,
 		ret = copy_to_user(user_addr, &listen_obj,
 				   sizeof(struct ccd_master_listen_item));
 		break;
-	case IOCTL_CCD_WORKER_READ:
-		ret = copy_from_user(&work_obj, user_addr,
-				     sizeof(struct ccd_worker_item));
+	case IOCTL_CCD_WORKER_READ: {
+		struct ccd_session_files files = {};
 
-		ret = ccd_worker_read(ccd, &work_obj);
+		memset(&work_obj, 0, sizeof(work_obj));
+		if (get_user(work_obj.src, (unsigned int __user *)arg))
+			return -EFAULT;
+		ret = ccd_worker_read(ccd, &work_obj, &files);
 		if (ret < 0)
 			break;
+		if (files.work)
+			return ccd_deliver_session(&work_obj, user_addr, &files);
 		ret = copy_to_user(user_addr, &work_obj,
-			   sizeof(struct ccd_worker_item));
+				   sizeof(struct ccd_worker_item));
 		break;
+	}
 	case IOCTL_CCD_WORKER_WRITE:
 		ret = copy_from_user(&work_obj, user_addr,
 				     sizeof(struct ccd_worker_item));
@@ -472,6 +508,10 @@ static int ccd_probe(struct platform_device *pdev)
 		dev_dbg(dev, "Failed to register IPI_SCP_INIT\n");
 		goto free_rproc;
 	}
+
+	/* On Rubens only power up the CCD transport for a CAM_RAW session. */
+	if (of_machine_is_compatible("xiaomi,rubens"))
+		rproc->auto_boot = false;
 
 	ccd_add_rpmsg_subdev(ccd);
 

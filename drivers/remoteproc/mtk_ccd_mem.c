@@ -89,7 +89,12 @@ static void ccd_dmabuf_unmap_dma_buf(struct dma_buf_attachment *attach,
 
 static void ccd_dmabuf_release(struct dma_buf *dbuf)
 {
-	/* the coherent memory is owned by mtk_ccd_buf_put() */
+	struct mtk_ccd_buf *buf = dbuf->priv;
+
+	/* Mappings and queued messages can outlive the camera pool. */
+	dma_free_attrs(buf->dev, buf->size, buf->vaddr, buf->dma_addr, 0);
+	put_device(buf->dev);
+	kfree(buf);
 }
 
 static const struct dma_buf_ops ccd_dmabuf_ops = {
@@ -141,15 +146,8 @@ static struct mtk_ccd_buf *mtk_ccd_buf_alloc(
 
 static void mtk_ccd_buf_put(struct mtk_ccd_buf *buf)
 {
-	if (buf->dbuf) {
-		dma_buf_put(buf->dbuf);
-		buf->dbuf = NULL;
-	}
-
-	dma_free_attrs(buf->dev, buf->size, buf->vaddr, buf->dma_addr, 0);
-
-	put_device(buf->dev);
-	kfree(buf);
+	/* Drop the pool reference. The final DMA-BUF user frees the backing. */
+	dma_buf_put(buf->dbuf);
 }
 
 static dma_addr_t mtk_ccd_buf_get_daddr(struct mtk_ccd_buf *buf)
@@ -317,14 +315,11 @@ int mtk_ccd_get_buffer_fd(struct mtk_ccd *ccd, void *mem_priv)
 		return -EINVAL;
 	}
 
-	fd = dma_buf_fd(buf->dbuf, O_RDWR | O_CLOEXEC);
-	if (fd < 0) {
-		pr_info("mtk_ccd couldn't get fd from dma_buf\n");
-		return -EINVAL;
-	}
-
-	/* increase file count */
+	/* dma_buf_fd() transfers its reference to the receiver on success. */
 	get_dma_buf(buf->dbuf);
+	fd = dma_buf_fd(buf->dbuf, O_RDWR | O_CLOEXEC);
+	if (fd < 0)
+		dma_buf_put(buf->dbuf);
 
 	return fd;
 }

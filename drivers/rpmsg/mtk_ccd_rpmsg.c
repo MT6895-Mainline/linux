@@ -3,6 +3,7 @@
 // Copyright (c) 2018 MediaTek Inc.
 
 #include <linux/kernel.h>
+#include <linux/file.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -129,6 +130,10 @@ static void mtk_rpmsg_destroy_ept(struct rpmsg_endpoint *ept)
 			 __func__, atomic_read(&mept->ccd_cmd_sent));
 
 		spin_lock(&mept->pending_sendq.queue_lock);
+		if (list_empty(&mept->pending_sendq.queue)) {
+			spin_unlock(&mept->pending_sendq.queue_lock);
+			break;
+		}
 		ccd_params = list_first_entry(&mept->pending_sendq.queue,
 					      struct mtk_ccd_params,
 					      list_entry);
@@ -145,6 +150,11 @@ static void mtk_rpmsg_destroy_ept(struct rpmsg_endpoint *ept)
 				ept->priv, ept->addr);
 
 		mutex_unlock(&ept->cb_lock);
+		if (ccd_params->files.work) {
+			fput(ccd_params->files.work);
+			fput(ccd_params->files.msg);
+		}
+		kfree(ccd_params);
 	}
 
 	/* make sure new inbound messages can't find this ept anymore */

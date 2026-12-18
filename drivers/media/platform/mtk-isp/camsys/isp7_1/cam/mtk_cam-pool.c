@@ -9,6 +9,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/dma-buf.h>
 #include <linux/mm.h>
+#include <linux/of.h>
 #include <linux/remoteproc.h>
 #include <linux/spinlock.h>
 
@@ -32,7 +33,8 @@ int mtk_cam_working_buf_pool_init(struct mtk_cam_ctx *ctx)
 	struct mem_obj smem;
 	struct mtk_ccd *ccd;
 	void *mem_priv;
-	int dmabuf_fd;
+	const bool pass_files = IS_ENABLED(CONFIG_XIAOMI_RUBENS) &&
+				of_machine_is_compatible("xiaomi,rubens");
 	struct dma_buf *dbuf;
 	const int working_buf_size = round_up(CQ_BUF_SIZE, PAGE_SIZE);
 	const int msg_buf_size = round_up(IPI_FRAME_BUF_SIZE, PAGE_SIZE);
@@ -40,6 +42,8 @@ int mtk_cam_working_buf_pool_init(struct mtk_cam_ctx *ctx)
 	INIT_LIST_HEAD(&ctx->buf_pool.cam_freelist.list);
 	spin_lock_init(&ctx->buf_pool.cam_freelist.lock);
 	ctx->buf_pool.cam_freelist.cnt = 0;
+	ctx->buf_pool.working_buf_va = NULL;
+	ctx->buf_pool.msg_buf_va = NULL;
 	ctx->buf_pool.working_buf_size = CAM_CQ_BUF_NUM * working_buf_size;
 	ctx->buf_pool.msg_buf_size = CAM_CQ_BUF_NUM * msg_buf_size;
 	ccd = (struct mtk_ccd *)ctx->cam->rproc_handle->priv;
@@ -48,27 +52,27 @@ int mtk_cam_working_buf_pool_init(struct mtk_cam_ctx *ctx)
 	smem.len = ctx->buf_pool.working_buf_size;
 	mem_priv = mtk_ccd_get_buffer(ccd, &smem);
 	if (IS_ERR(mem_priv))
-		return PTR_ERR(mem_priv);
-	dmabuf_fd = mtk_ccd_get_buffer_fd(ccd, mem_priv);
+		goto fail;
 	dbuf = mtk_ccd_get_buffer_dmabuf(ccd, mem_priv);
 	if (dbuf)
 		mtk_dma_buf_set_name(dbuf, "CAM_MEM_CQ_ID");
 	ctx->buf_pool.working_buf_va = smem.va;
 	ctx->buf_pool.working_buf_iova = smem.iova;
-	ctx->buf_pool.working_buf_fd = dmabuf_fd;
+	ctx->buf_pool.working_buf_dmabuf = dbuf;
+	ctx->buf_pool.working_buf_fd = pass_files ? -1 : mtk_ccd_get_buffer_fd(ccd, mem_priv);
 
 	/* msg buffer */
 	smem.len = ctx->buf_pool.msg_buf_size;
 	mem_priv = mtk_ccd_get_buffer(ccd, &smem);
 	if (IS_ERR(mem_priv))
-		return PTR_ERR(mem_priv);
-	dmabuf_fd = mtk_ccd_get_buffer_fd(ccd, mem_priv);
+		goto fail;
 	dbuf = mtk_ccd_get_buffer_dmabuf(ccd, mem_priv);
 	if (dbuf)
 		mtk_dma_buf_set_name(dbuf, "CAM_MEM_MSG_ID");
 	ctx->buf_pool.msg_buf_va = smem.va;
 	ctx->buf_pool.msg_buf_iova = smem.iova;
-	ctx->buf_pool.msg_buf_fd = dmabuf_fd;
+	ctx->buf_pool.msg_buf_dmabuf = dbuf;
+	ctx->buf_pool.msg_buf_fd = pass_files ? -1 : mtk_ccd_get_buffer_fd(ccd, mem_priv);
 
 	for (i = 0; i < CAM_CQ_BUF_NUM; i++) {
 		struct mtk_cam_working_buf_entry *buf = &ctx->buf_pool.working_buf[i];
@@ -88,11 +92,13 @@ int mtk_cam_working_buf_pool_init(struct mtk_cam_ctx *ctx)
 		dev_dbg(ctx->cam->dev, "%s:ctx(%d):buf(%d), iova(%pad)\n",
 			__func__, ctx->stream_id, i, &buf->buffer.iova);
 
-		/* meta buffer */
+		/* Direct AFO writes into the queued stats buffer. Only the
+		 * optional memcpy path requires a separate statistics pool. */
+#ifdef SUPPORT_AFO_MEMCPY
 		smem.len = mtk_cam_get_meta_size(MTKCAM_IPI_RAW_META_STATS_1);
 		mem_priv = mtk_ccd_get_buffer(ccd, &smem);
 		if (IS_ERR(mem_priv))
-			return PTR_ERR(mem_priv);
+			goto fail;
 		buf->meta_buffer.fd = mtk_ccd_get_buffer_fd(ccd, mem_priv);
 		dbuf = mtk_ccd_get_buffer_dmabuf(ccd, mem_priv);
 		if (dbuf)
@@ -105,6 +111,7 @@ int mtk_cam_working_buf_pool_init(struct mtk_cam_ctx *ctx)
 			 "%s:meta_buf[%d]:va(%d),iova(%pad),fd(%d),size(%d)\n",
 			 __func__, i, buf->meta_buffer.va, &buf->meta_buffer.iova,
 			 buf->meta_buffer.fd, buf->meta_buffer.size);
+#endif
 
 		list_add_tail(&buf->list_entry, &ctx->buf_pool.cam_freelist.list);
 		ctx->buf_pool.cam_freelist.cnt++;
@@ -113,22 +120,30 @@ int mtk_cam_working_buf_pool_init(struct mtk_cam_ctx *ctx)
 	dev_info(ctx->cam->dev,
 		"%s: ctx(%d): cq buffers init, freebuf cnt(%d),fd(%d)\n",
 		__func__, ctx->stream_id, ctx->buf_pool.cam_freelist.cnt,
-		dmabuf_fd);
+		ctx->buf_pool.msg_buf_fd);
 
 	return 0;
+
+fail:
+	mtk_cam_working_buf_pool_release(ctx);
+	return PTR_ERR(mem_priv);
 }
 
 void mtk_cam_working_buf_pool_release(struct mtk_cam_ctx *ctx)
 {
-	struct mtk_cam_working_buf_entry *buf;
 	struct mtk_ccd *ccd = ctx->cam->rproc_handle->priv;
 	struct mem_obj smem;
-	int fd, i;
+	int fd;
+#ifdef SUPPORT_AFO_MEMCPY
+	struct mtk_cam_working_buf_entry *buf;
+	int i;
 
 	/* meta buffer */
 	for (i = 0; i < CAM_CQ_BUF_NUM; i++) {
 		buf = &ctx->buf_pool.working_buf[i];
 
+		if (!buf->meta_buffer.size)
+			continue;
 		smem.va = buf->meta_buffer.va;
 		smem.iova = buf->meta_buffer.iova;
 		smem.len = buf->meta_buffer.size;
@@ -143,7 +158,9 @@ void mtk_cam_working_buf_pool_release(struct mtk_cam_ctx *ctx)
 		buf->meta_buffer.size = 0;
 	}
 
-	/* msg buffer */
+#endif
+	if (!ctx->buf_pool.working_buf_va)
+		return;
 	smem.va = ctx->buf_pool.working_buf_va;
 	smem.iova = ctx->buf_pool.working_buf_iova;
 	smem.len = ctx->buf_pool.working_buf_size;
@@ -156,13 +173,18 @@ void mtk_cam_working_buf_pool_release(struct mtk_cam_ctx *ctx)
 		"%s:ctx(%d):cq buffers release, mem iova(%pad), sz(%d)\n",
 		__func__, ctx->stream_id, &smem.iova, smem.len);
 
-	/* working buffer */
+	ctx->buf_pool.working_buf_va = NULL;
+	ctx->buf_pool.working_buf_dmabuf = NULL;
+	if (!ctx->buf_pool.msg_buf_va)
+		return;
 	smem.va = ctx->buf_pool.msg_buf_va;
 	smem.iova = 0;
 	smem.len = ctx->buf_pool.msg_buf_size;
 	fd = ctx->buf_pool.msg_buf_fd;
 	mtk_ccd_put_buffer_fd(ccd, &smem, fd);
 	mtk_ccd_put_buffer(ccd, &smem);
+	ctx->buf_pool.msg_buf_va = NULL;
+	ctx->buf_pool.msg_buf_dmabuf = NULL;
 
 	dev_dbg(ctx->cam->dev,
 		"%s:ctx(%d):msg buffers release, mem(%p), sz(%d)\n",

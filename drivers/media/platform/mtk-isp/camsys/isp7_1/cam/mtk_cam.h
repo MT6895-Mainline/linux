@@ -361,6 +361,7 @@ struct mtk_cam_working_buf_pool {
 	struct mtk_cam_ctx *ctx;
 
 	struct dma_buf *working_buf_dmabuf;
+	struct dma_buf *msg_buf_dmabuf;
 
 	void *working_buf_va;
 	void *msg_buf_va;
