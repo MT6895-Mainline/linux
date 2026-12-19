@@ -37,6 +37,11 @@
 #define OUTBOX_IRQ		0x0c4
 #define INBOX_MASK		0x0d0
 #define ACX0_LIMIT_OPP		0x428
+#define APU_OPP_MAX		0
+#define APU_OPP_MIN		6
+#define APU_OPP_UNLIMIT		0x3f
+#define APU_OPP_LIMIT_THERMAL	0
+#define APU_OPP_LIMIT_DEBUG	2
 #define PLAT_CFG		0x438
 #define DRV_CFG			0x43c
 #define PWR_FLOW		0x440
@@ -164,8 +169,8 @@ static int apu_wake(struct apu *apu)
 	apu->cfg->time_offset = sched_clock();
 	dma_wmb();
 	writel(~BIT_U32(3), apu->mbox + INBOX_MASK);
+	writel(apu->opp_limit, apu->mbox + ACX0_LIMIT_OPP);
 	if (!apu->started) {
-		writel(U32_MAX, apu->mbox + ACX0_LIMIT_OPP);
 		writel(0, apu->mbox + DRV_CFG);
 		writel((apu->segment & 0xf) << 8, apu->mbox + PLAT_CFG);
 		writel(apu->cfg_da, apu->mbox + HOST_CONFIG);
@@ -766,6 +771,106 @@ out:
 	return ret;
 }
 
+static u32 apu_pack_opp_limit(int max_opp, u32 type)
+{
+	u32 v = (max_opp < 0) ? APU_OPP_UNLIMIT : (u32)clamp(max_opp, APU_OPP_MAX, APU_OPP_MIN);
+
+	if (max_opp < 0)
+		return U32_MAX;
+	return (v << 0) | (APU_OPP_UNLIMIT << 6) |
+	       (v << 12) | (APU_OPP_UNLIMIT << 18) |
+	       ((type & 0xff) << 24);
+}
+
+static void apu_set_opp_limit_locked(struct apu *apu, u32 val)
+{
+	apu->opp_limit = val;
+	if (apu->powered && apu->mbox && !apu->failed)
+		writel(val, apu->mbox + ACX0_LIMIT_OPP);
+}
+
+static int apu_get_max_state(struct thermal_cooling_device *cdev, unsigned long *state)
+{
+	*state = APU_OPP_MIN;
+	return 0;
+}
+
+static int apu_get_cur_state(struct thermal_cooling_device *cdev, unsigned long *state)
+{
+	struct apu *apu = cdev->devdata;
+
+	guard(mutex)(&apu->lock);
+	*state = apu->cooling_state;
+	return 0;
+}
+
+static int apu_set_cur_state(struct thermal_cooling_device *cdev, unsigned long state)
+{
+	struct apu *apu = cdev->devdata;
+	int max_opp;
+
+	if (state > APU_OPP_MIN)
+		return -EINVAL;
+	guard(mutex)(&apu->lock);
+	apu->cooling_state = state;
+	max_opp = (state == 0) ? -1 : (int)state;
+	apu_set_opp_limit_locked(apu, apu_pack_opp_limit(max_opp, APU_OPP_LIMIT_THERMAL));
+	return 0;
+}
+
+static const struct thermal_cooling_device_ops apu_cooling_ops = {
+	.get_max_state = apu_get_max_state,
+	.get_cur_state = apu_get_cur_state,
+	.set_cur_state = apu_set_cur_state,
+};
+
+static int apu_opp_show(struct seq_file *m, void *unused)
+{
+	struct apu *apu = m->private;
+
+	guard(mutex)(&apu->lock);
+	seq_printf(m, "0x%08x (state=%lu)\n", apu->opp_limit, apu->cooling_state);
+	return 0;
+}
+
+static int apu_opp_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, apu_opp_show, inode->i_private);
+}
+
+static ssize_t apu_opp_write(struct file *file, const char __user *buf,
+			     size_t count, loff_t *ppos)
+{
+	struct seq_file *m = file->private_data;
+	struct apu *apu = m->private;
+	char kbuf[16];
+	int val;
+
+	if (count >= sizeof(kbuf))
+		return -EINVAL;
+	if (copy_from_user(kbuf, buf, count))
+		return -EFAULT;
+	kbuf[count] = '\0';
+	if (kstrtoint(strim(kbuf), 0, &val))
+		return -EINVAL;
+	if (val < -1 || val > APU_OPP_MIN)
+		return -EINVAL;
+
+	guard(mutex)(&apu->lock);
+	apu->cooling_state = (val <= 0) ? 0 : (unsigned long)val;
+	apu_set_opp_limit_locked(apu, apu_pack_opp_limit(val, APU_OPP_LIMIT_DEBUG));
+	return count;
+}
+
+static const struct file_operations apu_opp_fops = {
+	.owner = THIS_MODULE,
+	.open = apu_opp_open,
+	.read = seq_read,
+	.write = apu_opp_write,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
 static int apu_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -821,6 +926,7 @@ static int apu_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "APU segment\n");
 
+	apu->opp_limit = U32_MAX;
 	apu->mbox = devm_platform_ioremap_resource_byname(pdev, "mbox");
 	if (IS_ERR(apu->mbox))
 		return PTR_ERR(apu->mbox);
@@ -878,6 +984,14 @@ static int apu_probe(struct platform_device *pdev)
 	apu->log_file = debugfs_create_blob("mt6895-apu-log", 0400, NULL, &apu->log);
 	apu->vlm_file = debugfs_create_file("mt6895-apu-vlm-bytes", 0400, NULL, apu,
 					    &apu_vlm_fops);
+	apu->opp_file = debugfs_create_file("mt6895-apu-opp-limit", 0600, NULL, apu,
+					    &apu_opp_fops);
+	apu->cdev = devm_thermal_of_cooling_device_register(dev, 0, "mt6895-apu",
+							    apu, &apu_cooling_ops);
+	if (IS_ERR(apu->cdev)) {
+		dev_warn(dev, "thermal cooling unavailable (%ld)\n", PTR_ERR(apu->cdev));
+		apu->cdev = NULL;
+	}
 	return 0;
 }
 
@@ -887,6 +1001,7 @@ static void apu_remove(struct platform_device *pdev)
 
 	if (of_device_is_compatible(pdev->dev.of_node, "mediatek,mt6895-apu-data"))
 		return;
+	debugfs_remove(apu->opp_file);
 	debugfs_remove(apu->vlm_file);
 	debugfs_remove(apu->log_file);
 	misc_deregister(&apu->misc);

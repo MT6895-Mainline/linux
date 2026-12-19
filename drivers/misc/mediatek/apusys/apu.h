@@ -9,6 +9,7 @@
 #include <linux/miscdevice.h>
 #include <linux/mutex.h>
 #include <linux/semaphore.h>
+#include <linux/thermal.h>
 #include <linux/wait.h>
 #include "apu-fw.h"
 
@@ -29,7 +30,10 @@ struct apu {
 	int irq, wdt;
 	struct miscdevice misc;
 	struct debugfs_blob_wrapper log;
-	struct dentry *log_file, *vlm_file;
+	struct dentry *log_file, *vlm_file, *opp_file;
+	struct thermal_cooling_device *cdev;
+	u32 opp_limit;
+	unsigned long cooling_state;
 	/* The remote retains the IOVA, but the pages are disposable scratch. */
 	struct dma_iova_state vlm;
 	struct list_head vlm_pages;

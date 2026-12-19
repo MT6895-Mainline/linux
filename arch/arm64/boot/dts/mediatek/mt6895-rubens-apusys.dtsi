@@ -101,7 +101,7 @@
 		#iommu-cells = <1>;
 	};
 
-	apu@190e1000 {
+	apu_rv: apu@190e1000 {
 		compatible = "mediatek,mt6895-apusys-rv";
 		reg = <0x190e1000 0x1000>, <0x190f0000 0x1000>;
 		reg-names = "mbox", "rpc";
@@ -113,5 +113,62 @@
 		nvmem-cell-names = "segment";
 		iommus = <&apu_iommu0 M4U_LARB34_APU_CODE>;
 		mediatek,data = <&apu_data>;
+		#cooling-cells = <2>;
+	};
+};
+
+&thermal_zones {
+	apu1 {
+		polling-delay-passive = <250>;
+		polling-delay = <1000>;
+		trips {
+			apu1_opp2: trip-opp2 {
+				temperature = <60000>;
+				hysteresis = <3000>;
+				type = "passive";
+			};
+			apu1_opp4: trip-opp4 {
+				temperature = <70000>;
+				hysteresis = <3000>;
+				type = "passive";
+			};
+			apu1_opp6: trip-opp6 {
+				temperature = <80000>;
+				hysteresis = <3000>;
+				type = "passive";
+			};
+		};
+		cooling-maps {
+			map0 { trip = <&apu1_opp2>; cooling-device = <&apu_rv 2 2>; };
+			map1 { trip = <&apu1_opp4>; cooling-device = <&apu_rv 4 4>; };
+			map2 { trip = <&apu1_opp6>; cooling-device = <&apu_rv 6 6>; };
+		};
+	};
+
+	apu2 {
+		polling-delay-passive = <250>;
+		polling-delay = <1000>;
+		trips {
+			apu2_opp2: trip-opp2 {
+				temperature = <60000>;
+				hysteresis = <3000>;
+				type = "passive";
+			};
+			apu2_opp4: trip-opp4 {
+				temperature = <70000>;
+				hysteresis = <3000>;
+				type = "passive";
+			};
+			apu2_opp6: trip-opp6 {
+				temperature = <80000>;
+				hysteresis = <3000>;
+				type = "passive";
+			};
+		};
+		cooling-maps {
+			map0 { trip = <&apu2_opp2>; cooling-device = <&apu_rv 2 2>; };
+			map1 { trip = <&apu2_opp4>; cooling-device = <&apu_rv 4 4>; };
+			map2 { trip = <&apu2_opp6>; cooling-device = <&apu_rv 6 6>; };
+		};
 	};
 };
