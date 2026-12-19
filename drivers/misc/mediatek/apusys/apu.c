@@ -341,7 +341,7 @@ static int apu_sleep(struct apu *apu)
 	apu->powered = false;
 	ret = regulator_disable(apu->vapu);
 	if (!ret && apu->vlm_bytes)
-		mod_delayed_work(system_unbound_wq, &apu->vlm_reclaim,
+		mod_delayed_work(system_dfl_wq, &apu->vlm_reclaim,
 				 msecs_to_jiffies(VLM_IDLE_MS));
 	return ret;
 }
@@ -787,6 +787,13 @@ static int apu_probe(struct platform_device *pdev)
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
 	if (ret)
 		return ret;
+	/*
+	 * MVPU protection ranges use 32-bit exclusive ends. A mapping
+	 * ending at 4 GiB disappears from the runtime's range table and
+	 * faults on access. Exclude the last page from the code domain
+	 * before allocating any IOVAs, including on module reload.
+	 */
+	dev->bus_dma_limit = min_not_zero(dev->bus_dma_limit, (u64)U32_MAX - PAGE_SIZE);
 	apu = devm_kzalloc(dev, sizeof(*apu), GFP_KERNEL);
 	if (!apu)
 		return -ENOMEM;

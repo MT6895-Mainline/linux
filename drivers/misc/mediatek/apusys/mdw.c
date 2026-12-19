@@ -17,11 +17,28 @@
 
 #include "apu.h"
 
+struct mdw_page {
+	void *cpu;
+	dma_addr_t da;
+};
+
+struct mdw_vmap {
+	struct dma_buf *buf;
+	struct iosys_map addr;
+};
+
+struct mdw_cache {
+	struct mdw_page cmd, payload;
+	struct mdw_vmap vmaps[4];
+	unsigned int next_vmap;
+};
+
 struct apu_file {
 	struct apu *apu;
 	struct mutex lock;
 	u64 id;
 	struct list_head mappings;
+	struct mdw_cache cache;
 };
 
 struct apu_map {
@@ -31,6 +48,7 @@ struct apu_map {
 	struct sg_table *sgt;
 	unsigned int users;
 	bool high;
+	bool explicit_sync;
 };
 
 static int mdw_query(struct apu *apu, u32 op, u32 type)
@@ -161,6 +179,13 @@ static struct apu_map *mdw_new_map(struct apu_file *ctx, struct dma_buf *buf, bo
 	get_dma_buf(buf);
 	map->buf = buf;
 	map->high = high;
+	/*
+	 * The MT6895 mtk_mm heap uses explicit DMA_BUF_IOCTL_SYNC. Its
+	 * exporter syncs every mapped attachment on CPU ownership changes.
+	 * Keep both passes for MDW allocations and all other exporters.
+	 */
+	map->explicit_sync = buf->ops->begin_cpu_access && buf->ops->end_cpu_access &&
+			     buf->exp_name && !strcmp(buf->exp_name, "mtk_mm");
 	list_add(&map->node, &ctx->mappings);
 	return map;
 }
@@ -316,21 +341,64 @@ struct mdw_buffer {
 	u32 offset, size, direction;
 };
 
-static int mdw_copy(struct dma_buf *buf, void *local, size_t size, bool write)
+static void mdw_drop_vmap(struct mdw_vmap *v)
 {
-	struct iosys_map vmap;
+	if (!v->buf)
+		return;
+	dma_buf_vunmap_unlocked(v->buf, &v->addr);
+	dma_buf_put(v->buf);
+	v->buf = NULL;
+}
+
+/*
+ * Cache only single-page MDW commands and execution records. Hold a
+ * reference to the object, since userspace can immediately reuse an fd.
+ */
+static struct iosys_map *mdw_cmd_vmap(struct mdw_cache *cache, struct dma_buf *buf,
+				      struct iosys_map *tmp)
+{
+	struct mdw_vmap *v;
+	int ret;
+
+	if (!cache || buf->size != PAGE_SIZE || !buf->exp_name ||
+	    strcmp(buf->exp_name, "system")) {
+		ret = dma_buf_vmap_unlocked(buf, tmp);
+		return ret ? ERR_PTR(ret) : tmp;
+	}
+
+	for (int i = 0; i < ARRAY_SIZE(cache->vmaps); i++)
+		if (cache->vmaps[i].buf == buf)
+			return &cache->vmaps[i].addr;
+
+	v = &cache->vmaps[cache->next_vmap++ % ARRAY_SIZE(cache->vmaps)];
+	mdw_drop_vmap(v);
+	ret = dma_buf_vmap_unlocked(buf, &v->addr);
+	if (ret)
+		return ERR_PTR(ret);
+	get_dma_buf(buf);
+	v->buf = buf;
+	return &v->addr;
+}
+
+static int mdw_copy(struct mdw_cache *cache, struct dma_buf *buf, void *local,
+		    size_t size, bool write)
+{
+	struct iosys_map tmp, *vmap;
 	int ret, end;
 
 	ret = dma_buf_begin_cpu_access(buf, DMA_BIDIRECTIONAL);
 	if (ret)
 		return ret;
-	ret = dma_buf_vmap_unlocked(buf, &vmap);
-	if (!ret) {
+	vmap = mdw_cmd_vmap(cache, buf, &tmp);
+	if (IS_ERR(vmap)) {
+		ret = PTR_ERR(vmap);
+	} else {
 		if (write)
-			iosys_map_memcpy_to(&vmap, 0, local, size);
+			iosys_map_memcpy_to(vmap, 0, local, size);
 		else
-			iosys_map_memcpy_from(local, &vmap, 0, size);
-		dma_buf_vunmap_unlocked(buf, &vmap);
+			iosys_map_memcpy_from(local, vmap, 0, size);
+		if (vmap == &tmp)
+			dma_buf_vunmap_unlocked(buf, vmap);
 	}
 	end = dma_buf_end_cpu_access(buf, DMA_BIDIRECTIONAL);
 	return ret ?: end;
@@ -406,10 +474,28 @@ static int mdw_subcmd(struct mdw_rv_msg_sc *sc, const struct mdw_subcmd_info *in
 	return 0;
 }
 
+/*
+ * The per-file lock serializes submissions through completion and copyout.
+ * Keep at most one page for each of the two firmware buffers.
+ */
+static void *mdw_cmd_alloc(struct device *dev, struct mdw_page *page,
+			   size_t size, dma_addr_t *da)
+{
+	if (!page || size > PAGE_SIZE)
+		return dma_alloc_coherent(dev, size, da, GFP_KERNEL);
+	if (!page->cpu)
+		page->cpu = dma_alloc_coherent(dev, PAGE_SIZE, &page->da, GFP_KERNEL);
+	else
+		memset(page->cpu, 0, PAGE_SIZE);
+	*da = page->da;
+	return page->cpu;
+}
+
 static int mdw_execute(struct apu_file *ctx, const struct mdw_cmd_in *in,
 		       struct mdw_subcmd_info *sc, struct dma_buf *exec, u64 id)
 {
 	struct apu *apu = ctx->apu;
+	struct mdw_cache *cache = &ctx->cache;
 	struct mdw_ipi_msg msg = { .id = MDW_IPI_APU_CMD };
 	struct mdw_rv_msg_cmd *cmd;
 	struct mdw_rv_msg_sc *subs;
@@ -417,6 +503,7 @@ static int mdw_execute(struct apu_file *ctx, const struct mdw_cmd_in *in,
 	struct mdw_cmd_exec_info *info;
 	struct mdw_buffer *buffers;
 	struct apu_map *map;
+	bool mdla_only = true;
 	u32 n = in->exec.num_subcmds, count = 0, first = 0;
 	size_t adj_off, sc_off, cb_off, info_off, info_size, size, bytes = 0;
 	dma_addr_t handle, payload_da;
@@ -424,6 +511,7 @@ static int mdw_execute(struct apu_file *ctx, const struct mdw_cmd_in *in,
 	u64 start;
 	int ret;
 
+	lockdep_assert_held(&ctx->lock);
 	for (int i = 0; i < n; i++) {
 		if (sc[i].type >= ARRAY_SIZE(apu->engines) ||
 		    !apu->engines[sc[i].type].dev.num ||
@@ -431,6 +519,14 @@ static int mdw_execute(struct apu_file *ctx, const struct mdw_cmd_in *in,
 		    sc[i].boost > 100 || !sc[i].num_cmdbufs ||
 		    sc[i].num_cmdbufs > MDW_MAX_CB - count)
 			return -EINVAL;
+		if (sc[i].type != APU_MDLA)
+			mdla_only = false;
+		/*
+		 * Keep fresh firmware buffers for MVPU, including mixed
+		 * graphs, across Reviser power cycles.
+		 */
+		if (sc[i].type == APU_MVPU)
+			cache = NULL;
 		count += sc[i].num_cmdbufs;
 	}
 	info_size = sizeof(*info) + n * sizeof(struct mdw_subcmd_exec_info);
@@ -445,7 +541,7 @@ static int mdw_execute(struct apu_file *ctx, const struct mdw_cmd_in *in,
 	buffers = kcalloc(count, sizeof(*buffers), GFP_KERNEL);
 	if (!buffers)
 		return -ENOMEM;
-	cmd = dma_alloc_coherent(apu->dev, size, &handle, GFP_KERNEL);
+	cmd = mdw_cmd_alloc(apu->dev, cache ? &cache->cmd : NULL, size, &handle);
 	if (!cmd) {
 		ret = -ENOMEM;
 		goto free_buffers;
@@ -478,7 +574,7 @@ static int mdw_execute(struct apu_file *ctx, const struct mdw_cmd_in *in,
 			goto free_cmd;
 		first += sc[i].num_cmdbufs;
 	}
-	payload = dma_alloc_coherent(apu->dev, bytes, &payload_da, GFP_KERNEL);
+	payload = mdw_cmd_alloc(apu->dev, cache ? &cache->payload : NULL, bytes, &payload_da);
 	if (!payload) {
 		ret = -ENOMEM;
 		goto free_cmd;
@@ -490,13 +586,13 @@ static int mdw_execute(struct apu_file *ctx, const struct mdw_cmd_in *in,
 		cbs[i].size = b->size;
 		if (b->direction == MDW_CB_OUT)
 			continue;
-		ret = mdw_copy(b->buf, payload + b->offset, b->size, false);
+		ret = mdw_copy(cache, b->buf, payload + b->offset, b->size, false);
 		if (ret)
 			goto free_payload;
 	}
 
 	list_for_each_entry(map, &ctx->mappings, node)
-		if (map->sgt)
+		if (map->sgt && (!mdla_only || !map->explicit_sync))
 			dma_sync_sgtable_for_device(map->attach->dev, map->sgt, DMA_BIDIRECTIONAL);
 	start = ktime_get_ns();
 	msg.c.start_ts_ns = start;
@@ -507,10 +603,14 @@ static int mdw_execute(struct apu_file *ctx, const struct mdw_cmd_in *in,
 		/* A lost completion does not prove DMA has stopped. Keep the
 		 * two allocations and attachments pinned until reboot.
 		 */
+		if (cache && cmd == cache->cmd.cpu)
+			cache->cmd.cpu = NULL;
+		if (cache && payload == cache->payload.cpu)
+			cache->payload.cpu = NULL;
 		goto free_buffers;
 	}
 	list_for_each_entry(map, &ctx->mappings, node)
-		if (map->sgt)
+		if (map->sgt && (!mdla_only || !map->explicit_sync))
 			dma_sync_sgtable_for_cpu(map->attach->dev, map->sgt, DMA_BIDIRECTIONAL);
 	/* The table of packed 12-byte descriptors can end on a 4-byte boundary. */
 	info = (void *)cmd + info_off;
@@ -518,7 +618,7 @@ static int mdw_execute(struct apu_file *ctx, const struct mdw_cmd_in *in,
 		ret = -EIO;
 	put_unaligned((s64)ret, &info->ret);
 	put_unaligned(div_u64(ktime_get_ns() - start, NSEC_PER_USEC), &info->total_us);
-	if (mdw_copy(exec, info, info_size, true) && !ret)
+	if (mdw_copy(cache, exec, info, info_size, true) && !ret)
 		ret = -EIO;
 	if (ret)
 		goto free_payload;
@@ -527,14 +627,16 @@ static int mdw_execute(struct apu_file *ctx, const struct mdw_cmd_in *in,
 
 		if (b->direction == MDW_CB_IN)
 			continue;
-		ret = mdw_copy(b->buf, payload + b->offset, b->size, true);
+		ret = mdw_copy(cache, b->buf, payload + b->offset, b->size, true);
 		if (ret)
 			break;
 	}
 free_payload:
-	dma_free_coherent(apu->dev, bytes, payload, payload_da);
+	if (!cache || payload != cache->payload.cpu)
+		dma_free_coherent(apu->dev, bytes, payload, payload_da);
 free_cmd:
-	dma_free_coherent(apu->dev, size, cmd, handle);
+	if (!cache || cmd != cache->cmd.cpu)
+		dma_free_coherent(apu->dev, size, cmd, handle);
 free_buffers:
 	for (int i = 0; i < count; i++)
 		if (buffers[i].buf)
@@ -646,8 +748,15 @@ static int mdw_open(struct inode *inode, struct file *file)
 static int mdw_release(struct inode *inode, struct file *file)
 {
 	struct apu_file *ctx = file->private_data;
+	struct mdw_cache *cache = &ctx->cache;
 	struct apu_map *map, *next;
 
+	for (int i = 0; i < ARRAY_SIZE(cache->vmaps); i++)
+		mdw_drop_vmap(&cache->vmaps[i]);
+	if (cache->cmd.cpu)
+		dma_free_coherent(ctx->apu->dev, PAGE_SIZE, cache->cmd.cpu, cache->cmd.da);
+	if (cache->payload.cpu)
+		dma_free_coherent(ctx->apu->dev, PAGE_SIZE, cache->payload.cpu, cache->payload.da);
 	list_for_each_entry_safe(map, next, &ctx->mappings, node) {
 		if (READ_ONCE(ctx->apu->failed) && map->sgt)
 			list_del(&map->node);

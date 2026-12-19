@@ -30,6 +30,24 @@ returns a signaled sync_file on success. Independent opens can submit in
 parallel. System SRAM allocation, protected MVPU sessions, Android HAL
 services and the optional utility ioctl are outside this interface.
 
+DMA-BUF synchronization and command reuse
+------------------------------------------
+
+Bracket every CPU access to an imported DMA-BUF with DMA_BUF_IOCTL_SYNC
+START and END using the appropriate READ or WRITE flags. Finish writing
+the input before submitting the job and wait for completion before
+reading the output. The MT6895 mtk_mm alias of the system heap performs
+cache maintenance on these calls. For MDLA-only jobs the driver avoids
+synchronizing these mappings again at submission and completion. MDW
+allocations and other imports retain both passes for legacy clients.
+
+Each open file can retain two coherent pages for small firmware messages
+and payloads, and up to four single-page command or result DMA-BUF
+mappings. The driver clears reused pages and copies fresh data for every
+job. Large buffers are transient. Graphs containing MVPU use fresh
+firmware allocations and full synchronization. Close the file to release
+its cache after normal completion.
+
 Linux selftest
 --------------
 
@@ -37,7 +55,17 @@ Build with the exported headers of this tree. Run the resulting apusys
 binary as root on the phone. The seven TAP tests check discovery, MDLA and
 MVPU counts, the 32-bit code domain and 34-bit data domain, rejection of
 empty commands and a firmware sample task with a completion fence. The
-sample uses the scheduler's test service. It does not run an MDLA model.
+sample reuses its command and result buffers across two jobs with an
+invalid buffer handle in between. It exercises the scheduler's test
+service independently of MDLA.
+
+The code-domain check maps both one page and 64 KiB. The exclusive end
+of each range must fit in 32 bits. On MT6895, a 4 KiB mapping at
+0xfffff000 can be omitted from the MVPU protection table. Accessing it
+then triggers engine IPI 14 event 1/0 and a failed subcommand. Reloading
+the module can make this address available to the allocator. A normal
+run may miss the boundary, so also compare OpenCL results with a CPU
+reference when testing changes to the DMA limit.
 
 Run apusys --idle as root with debugfs mounted and no other clients
 submitting jobs. The extended test checks the backing size after discovery

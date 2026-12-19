@@ -29,21 +29,21 @@ static int alloc_buf(int fd, unsigned int bytes, int high)
 	return arg.out.alloc.handle;
 }
 
-static int map_test(int fd, int high)
+static int map_test(int fd, int high, unsigned int bytes)
 {
-	int buf = alloc_buf(fd, 65536, high);
+	int buf = alloc_buf(fd, bytes, high);
 	union mdw_mem_args arg = {
 		.in.op = MDW_MEM_IOCTL_MAP,
 		.in.map.handle = buf,
-		.in.map.size = 65536,
+		.in.map.size = bytes,
 	};
 	uint64_t addr;
 
 	if (ioctl(fd, APU_MDW_IOCTL_MEM, &arg))
 		ksft_exit_fail_msg("map DMA-BUF: %m\n");
 	addr = arg.out.map.device_va;
-	ksft_print_msg("%s IOVA %#llx\n", high ? "data" : "code",
-		       (unsigned long long)addr);
+	ksft_print_msg("%s IOVA %#llx (%u bytes)\n", high ? "data" : "code",
+		       (unsigned long long)addr, bytes);
 	arg.in.op = MDW_MEM_IOCTL_UNMAP;
 	arg.in.unmap.handle = buf;
 	if (ioctl(fd, APU_MDW_IOCTL_MEM, &arg))
@@ -53,7 +53,8 @@ static int map_test(int fd, int high)
 		return (addr >= 0x20000000 && addr < 0x40000000) ||
 		       (addr >= 0x100000000ULL && addr < 0x400000000ULL &&
 			(addr < 0x106000000ULL || addr >= 0x108000000ULL));
-	return addr >= 0x40000000 && addr < 0x100000000ULL;
+	/* The exclusive end must fit in an MVPU protection descriptor. */
+	return addr >= 0x40000000 && addr <= UINT32_MAX - bytes;
 }
 
 static int query_cores(int fd, int type)
@@ -92,7 +93,7 @@ static int sample_test(int fd)
 		.type = SAMPLE, .num_cmdbufs = 1, .cmdbufs = (uintptr_t)&cb,
 	};
 	uint8_t adj = 0;
-	union mdw_cmd_args arg = {
+	const union mdw_cmd_args submit = {
 		.in.op = MDW_CMD_IOCTL_RUN,
 		.in.exec.num_subcmds = 1,
 		.in.exec.subcmd_infos = (uintptr_t)&sc,
@@ -100,18 +101,35 @@ static int sample_test(int fd)
 		.in.exec.fence = -1,
 		.in.exec.exec_infos = result,
 	};
-	int ok = 0;
+	uint64_t last_id = 0;
+	int ok = 1;
 
 	if (req == MAP_FAILED || ex == MAP_FAILED)
 		ksft_exit_fail_msg("mmap: %m\n");
-	*req = (struct sample_req) { .name = "apusys-selftest", .algo = 0x5a5a5a5a, .delay_ms = 1 };
-	if (ioctl(fd, APU_MDW_IOCTL_CMD, &arg)) {
-		ksft_print_msg("submit: %m\n");
-	} else {
-		struct pollfd pfd = { .fd = arg.out.exec.fence, .events = POLLIN };
+	/* Reuse both buffers after a rejected submission on the same file. */
+	for (int i = 0; i < 3 && ok; i++) {
+		union mdw_cmd_args arg = submit;
+		struct pollfd pfd = { .events = POLLIN };
 
+		if (i == 1) {
+			cb.handle = UINT64_MAX;
+			ok = ioctl(fd, APU_MDW_IOCTL_CMD, &arg) == -1 && errno == EBADF;
+			cb.handle = data;
+			continue;
+		}
+		*req = (struct sample_req) {
+			.name = "apusys-selftest", .algo = 0x5a5a5a5a, .delay_ms = 1,
+		};
+		if (ioctl(fd, APU_MDW_IOCTL_CMD, &arg)) {
+			ksft_print_msg("submit: %m\n");
+			ok = 0;
+			break;
+		}
+		pfd.fd = arg.out.exec.fence;
 		ok = poll(&pfd, 1, 1000) == 1 && (pfd.revents & POLLIN) &&
-		     !ex->cmd.ret && !ex->cmd.sc_rets && !ex->sc.ret && req->done == 1;
+		     !ex->cmd.ret && !ex->cmd.sc_rets && !ex->sc.ret &&
+		     req->done == 1 && arg.out.exec.id > last_id;
+		last_id = arg.out.exec.id;
 		close(pfd.fd);
 	}
 	ksft_print_msg("sample done=%u cmd=%lld sc=%d bitmap=%#llx time=%llu us\n",
@@ -172,8 +190,9 @@ int main(int argc, char **argv)
 			 hs.out.basic.meta_size == MDW_DEV_META_SIZE, "middleware ABI\n");
 	ksft_test_result(query_cores(fd, MDLA) == 2, "two MDLA cores\n");
 	ksft_test_result(query_cores(fd, MVPU) == 1, "one MVPU core\n");
-	ksft_test_result(map_test(fd, 0), "code domain DMA-BUF\n");
-	ksft_test_result(map_test(fd, 1), "data domain DMA-BUF\n");
+	ksft_test_result(map_test(fd, 0, getpagesize()) && map_test(fd, 0, 65536),
+			 "code domain DMA-BUF and 32-bit exclusive end\n");
+	ksft_test_result(map_test(fd, 1, 65536), "data domain DMA-BUF\n");
 	ksft_test_result(ioctl(fd, APU_MDW_IOCTL_CMD, &cmd) == -1 && errno == EINVAL,
 			 "empty command rejected\n");
 	if (idle)
