@@ -31,19 +31,6 @@
 	enable-gpios = <&pio 164 GPIO_ACTIVE_HIGH>;
 };
 
-#ifndef RUBENS_FULL_ISP
-/* The direct sensor path has no camera composer daemon. */
-&remoteproc_ccd {
-	status = "disabled";
-};
-
-&camisp {
-	/delete-property/ mediatek,ccd;
-	/* Direct Bayer capture through the existing ISP7.1 media graph. */
-	mediatek,camsv-only;
-};
-#endif
-
 &pio {
 	cam0_avdd2_off: cam0-avdd2-off {
 		pins {

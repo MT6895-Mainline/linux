@@ -99,8 +99,3 @@ obj-y += $(board-wrapper).o
 board-dtb := $(if $(CONFIG_XIAOMI_RUBENS),rubens-board,xaga-board).dtb
 targets += $(board-dtb)
 $(obj)/$(board-wrapper).o: $(obj)/$(board-dtb)
-
-# Keep the embedded and standalone Rubens camera graphs in sync.
-ifeq ($(RUBENS_FULL_ISP),1)
-$(obj)/rubens-board.dtb: dtc_cpp_flags += -DRUBENS_FULL_ISP
-endif
