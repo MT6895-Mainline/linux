@@ -167,6 +167,7 @@
 		};
 		mblock-44-consys_gps_emi {
 			reg = <0x0 0x7c500000 0x0 0x100000>;
+			compatible = "mediatek,consys_gps_emi";
 			no-map;
 		};
 		mblock-19-tee-secmem {
@@ -487,6 +488,49 @@
 		};
 	};
 
+	gps_pins_default: gps_default {
+	};
+
+	gps_l1_lna_pins_ol: gps_l1_lna@0 {
+		pins_cmd_dat {
+			pinmux = <PINMUX_GPIO16__FUNC_GPIO16>;
+			output-low;
+		};
+	};
+
+	gps_l1_lna_pins_dsp_ctrl: gps_l1_lna@1 {
+		pins_cmd_dat {
+			pinmux = <PINMUX_GPIO16__FUNC_GPS_L1_ELNA_EN>;
+		};
+	};
+
+	gps_l1_lna_pins_oh: gps_l1_lna@2 {
+		pins_cmd_dat {
+			pinmux = <PINMUX_GPIO16__FUNC_GPIO16>;
+			output-high;
+		};
+	};
+
+	gps_l5_lna_pins_ol: gps_l5_lna@0 {
+		pins_cmd_dat {
+			pinmux = <PINMUX_GPIO17__FUNC_GPIO17>;
+			output-low;
+		};
+	};
+
+	gps_l5_lna_pins_dsp_ctrl: gps_l5_lna@1 {
+		pins_cmd_dat {
+			pinmux = <PINMUX_GPIO17__FUNC_GPS_L5_ELNA_EN>;
+		};
+	};
+
+	gps_l5_lna_pins_oh: gps_l5_lna@2 {
+		pins_cmd_dat {
+			pinmux = <PINMUX_GPIO17__FUNC_GPIO17>;
+			output-high;
+		};
+	};
+
 	rubens_fp_pins: fp-pins {
 		pins-reset {
 			pinmux = <PINMUX_GPIO216__FUNC_GPIO216>;
@@ -666,3 +710,45 @@
 &sc8561_master { status = "disabled"; };
 &sc8561_slave { status = "disabled"; };
 &i2c3 { /delete-node/ nfc@28; };
+
+/ {
+	gps: gps@18c00000 {
+		compatible = "mediatek,mt6895-gps";
+		reg = <0 0x18000000 0 0x100000>,
+		      <0 0x18c00000 0 0x100000>,
+		      <0 0x1c000000 0 0x4>,
+		      <0 0x1c805028 0 0x4>,
+		      <0 0x1c805030 0 0x4>,
+		      <0 0x1c8050cc 0 0x28>;
+		reg-names = "conn_infra_base", "conn_gps_base",
+			    "status_dummy_cr", "tia2_gps_on", "tia2_gps_rc_sel",
+			    "tia2_gps_debug";
+		interrupts = <GIC_SPI 528 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 529 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 530 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 531 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 532 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 533 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 534 IRQ_TYPE_LEVEL_HIGH 0>;
+		emi-connac-ver = <2>;
+		emi-addr = <0x7c500000>;
+		emi-size = <0x100000>;
+		emi-alignment = <0x100000>;
+		emi-max-addr = <0x80000000>;
+		pinctrl-names = "default",
+				"gps_l1_lna_disable",
+				"gps_l1_lna_dsp_ctrl",
+				"gps_l1_lna_enable",
+				"gps_l5_lna_disable",
+				"gps_l5_lna_dsp_ctrl",
+				"gps_l5_lna_enable";
+		pinctrl-0 = <&gps_pins_default>;
+		pinctrl-1 = <&gps_l1_lna_pins_ol>;
+		pinctrl-2 = <&gps_l1_lna_pins_dsp_ctrl>;
+		pinctrl-3 = <&gps_l1_lna_pins_oh>;
+		pinctrl-4 = <&gps_l5_lna_pins_ol>;
+		pinctrl-5 = <&gps_l5_lna_pins_dsp_ctrl>;
+		pinctrl-6 = <&gps_l5_lna_pins_oh>;
+		status = "okay";
+	};
+};
