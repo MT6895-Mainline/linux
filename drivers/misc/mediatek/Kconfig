@@ -20,4 +20,11 @@ config MTK_APUSYS_MT6895
 	  Provides the APUSYS middleware v2 device for MDLA workloads.
 	  The first open of /dev/apusys starts the remote processor.
 
+config MTK_ADSP_DECODER
+	bool "MediaTek MT6895 HiFi3 audio decoder"
+	depends on ARM64 && OF && PM && COMMON_CLK && MTK_SCPSYS_MT6895
+	help
+	  Decode MP3 and AAC-LC in bounded batches on the HiFi3 A core.
+	  Requires the Rubens bootloader's audio firmware and reserved memory.
+
 source "drivers/misc/mediatek/eccci/Kconfig"

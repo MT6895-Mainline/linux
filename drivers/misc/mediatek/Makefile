@@ -18,4 +18,5 @@ obj-$(CONFIG_MTK_SENSORHUB) += sensor/2.0/
 obj-$(CONFIG_INTERCONNECT_MTK_EXTENSION) += mtk-interconnect/
 obj-$(CONFIG_MTK_CAM_CAL) += cam_cal/
 obj-$(CONFIG_MTK_APUSYS_MT6895) += apusys/
+obj-$(CONFIG_MTK_ADSP_DECODER) += mt6895-adsp.o
 obj-$(CONFIG_MTK_CCCI_MAINLINE) += ccci_util/ ccmni/ eccci/
