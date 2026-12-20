@@ -13,6 +13,7 @@
 #include <linux/delay.h>
 #include <linux/module.h>
 #include <linux/nfc.h>
+#include <linux/of.h>
 
 #include <net/nfc/nci_core.h>
 
@@ -165,6 +166,8 @@ int nxp_nci_probe(void *phy_id, struct device *pdev,
 	if (!info->ndev)
 		return -ENOMEM;
 
+	/* The SN110T already carries the board's RF configuration. */
+	info->ndev->keep_config = of_device_is_compatible(pdev->of_node, "nxp,sn110t");
 	nci_set_parent_dev(info->ndev, pdev);
 	nci_set_drvdata(info->ndev, info);
 	r = nci_register_device(info->ndev);
