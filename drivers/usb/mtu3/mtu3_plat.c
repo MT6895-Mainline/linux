@@ -582,11 +582,31 @@ clks_err:
 
 static int __maybe_unused mtu3_suspend(struct device *dev)
 {
+	struct ssusb_mtk *ssusb = dev_get_drvdata(dev);
+
+	/*
+	 * MT6895 does not assert IP_SLEEP_STS when suspending an attached
+	 * gadget. Keep the device link and PHY up as in the vendor driver.
+	 * Remember the decision across role changes and leave runtime PM
+	 * and host-mode wakeup handling alone.
+	 */
+	ssusb->gadget_retained = !ssusb->is_host &&
+		of_device_is_compatible(dev->of_node, "mediatek,mt6895-mtu3");
+	if (ssusb->gadget_retained)
+		return 0;
+
 	return mtu3_suspend_common(dev, PMSG_SUSPEND);
 }
 
 static int __maybe_unused mtu3_resume(struct device *dev)
 {
+	struct ssusb_mtk *ssusb = dev_get_drvdata(dev);
+
+	if (ssusb->gadget_retained) {
+		ssusb->gadget_retained = false;
+		return 0;
+	}
+
 	return mtu3_resume_common(dev, PMSG_SUSPEND);
 }
 

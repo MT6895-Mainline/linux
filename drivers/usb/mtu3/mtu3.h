@@ -243,6 +243,7 @@ struct otg_switch_mtk {
  * @vusb33: usb3.3V shared by device/host IP
  * @dr_mode: works in which mode:
  *		host only, device only or dual-role mode
+ * @gadget_retained: system suspend left the peripheral controller powered
  * @u2_ports: number of usb2.0 host ports
  * @u3_ports: number of usb3.0 host ports
  * @u2p_dis_msk: mask of disabling usb2 ports, e.g. bit0==1 to
@@ -271,6 +272,7 @@ struct ssusb_mtk {
 	struct otg_switch_mtk otg_switch;
 	enum usb_dr_mode dr_mode;
 	bool is_host;
+	bool gadget_retained;
 	int u2_ports;
 	int u3_ports;
 	int u2p_dis_msk;
