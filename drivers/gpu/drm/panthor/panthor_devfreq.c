@@ -199,7 +199,7 @@ static int xaga_eb_commit(struct panthor_device *ptdev, unsigned long freq)
 	unsigned long sreq = min_t(unsigned long, freq, stack_max_rate);
 	int gidx = xaga_eb_gpu_idx(freq);
 	int sidx = xaga_eb_stack_idx(sreq);
-	bool up = xaga_eb_last_gpu_idx >= 0 && gidx > xaga_eb_last_gpu_idx;
+	bool up = xaga_eb_last_gpu_idx >= 0 && gidx < xaga_eb_last_gpu_idx;
 	int ret;
 
 	/* Mirror downstream ordering: the core domain leads on the way up
