@@ -239,6 +239,9 @@ struct nci_dev {
 	struct nfc_target	targets[NCI_MAX_DISCOVERED_TARGETS];
 	int			n_targets;
 
+	/* Preserve controller configuration across CORE_RESET. */
+	bool			keep_config;
+
 	/* received during NCI_OP_CORE_RESET_RSP */
 	__u8			nci_ver;
 
