@@ -709,7 +709,35 @@
 &sc8551_slave { status = "disabled"; };
 &sc8561_master { status = "disabled"; };
 &sc8561_slave { status = "disabled"; };
-&i2c3 { /delete-node/ nfc@28; };
+
+/*
+ * The SN110T shares the inherited I2C3 address, IRQ, VEN and firmware
+ * GPIOs. Route its clock request to SRCLKENAI0. SPI1 belongs to the
+ * touchscreen on Rubens, so the secure element is not exposed here.
+ */
+&pio {
+	rubens_nfc_pins: nfc-pins {
+		pins-irq {
+			pinmux = <PINMUX_GPIO143__FUNC_GPIO143>;
+			input-enable;
+			bias-pull-down;
+		};
+
+		pins-clkreq {
+			pinmux = <PINMUX_GPIO194__FUNC_SRCLKENAI0>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+};
+
+&i2c3 {
+	nfc@28 {
+		compatible = "nxp,sn110t", "nxp,nxp-nci-i2c";
+		pinctrl-names = "default";
+		pinctrl-0 = <&rubens_nfc_pins>;
+	};
+};
 
 / {
 	gps: gps@18c00000 {
