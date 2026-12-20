@@ -1093,6 +1093,10 @@ config COMMON_CLK_MT6895
 	help
 	  This driver supports MediaTek MT6895 basic clocks.
 
+config COMMON_CLK_MT6895_BUS
+	bool "Clock driver for MT6895 infracfg AO gates"
+	depends on COMMON_CLK_MT6895
+
 config COMMON_CLK_MT6895_MFGCFG
 	tristate "Clock driver for MediaTek MT6895 mfgcfg"
 	depends on COMMON_CLK_MT6895
