@@ -227,17 +227,19 @@ void timesync_stop(void)
 	timer_delete_sync(&timesync_timer);
 }
 
-void timesync_resume(void)
+void timesync_resume(bool ready)
 {
 	pr_info("host resume boottime %lld\n", ktime_get_boottime_ns());
 	WRITE_ONCE(timesync_suspend_flag, false);
-	timesync_comm_with();
+	if (ready)
+		timesync_comm_with();
 }
 
 void timesync_suspend(void)
 {
 	pr_info("host suspend boottime %lld\n", ktime_get_boottime_ns());
 	WRITE_ONCE(timesync_suspend_flag, true);
+	cancel_work_sync(&timesync_work);
 }
 
 int timesync_init(void)

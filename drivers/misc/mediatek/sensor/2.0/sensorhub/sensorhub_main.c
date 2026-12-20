@@ -37,6 +37,7 @@
 #include <linux/pm_wakeup.h>
 #include <linux/notifier.h>
 #include <linux/platform_device.h>
+#include <linux/suspend.h>
 
 #include "scp.h"
 #include "ready.h"
@@ -677,6 +678,47 @@ static struct notifier_block sensorhub_ready_notifier = {
 	.priority = READY_HIGHPRI,
 };
 
+/*
+ * The SCP mailbox is a wake IRQ shared with other firmware services.
+ * Ask the hub to batch ordinary sensor notifications while the AP sleeps,
+ * leaving the mailbox available for actual wake events. Send both commands
+ * outside the device suspend phase, while the IPI transport can return ACKs.
+ */
+static int sensorhub_pm_event(struct notifier_block *nb, unsigned long event,
+			      void *unused)
+{
+	bool suspend = event == PM_SUSPEND_PREPARE;
+	int ret;
+
+	if (!suspend && event != PM_POST_SUSPEND)
+		return NOTIFY_DONE;
+
+	if (suspend)
+		timesync_suspend();
+
+	/* Also unmask after a lost ACK or an aborted suspend. */
+	scoped_guard(mutex, &shub.lock) {
+		if (atomic_read(&shub.ready)) {
+			ret = sensorhub_comm_with(SENSOR_TYPE_INVALID,
+					suspend ? SENS_COMM_CTRL_MASK_NOTIFY_CMD :
+						  SENS_COMM_CTRL_UNMASK_NOTIFY_CMD,
+					NULL, 0);
+			if (ret < 0)
+				pr_warn_ratelimited("cannot %smask sensor notifications: %d\n",
+						    suspend ? "" : "un", ret);
+		}
+	}
+
+	if (!suspend)
+		timesync_resume(atomic_read(&shub.ready));
+
+	return NOTIFY_OK;
+}
+
+static struct notifier_block sensorhub_pm_notifier = {
+	.notifier_call = sensorhub_pm_event,
+};
+
 /* ------------------------------------------------------------------ */
 /* Module init/exit                                                    */
 /* ------------------------------------------------------------------ */
@@ -741,6 +783,10 @@ static int sensorhub_probe(struct platform_device *pdev)
 	if (ret < 0)
 		goto err_comm;
 
+	ret = register_pm_notifier(&sensorhub_pm_notifier);
+	if (ret < 0)
+		goto err_list;
+
 	sensor_ready_notifier_chain_register(&sensorhub_ready_notifier);
 
 	ret = sensorhub_iio_init(&pdev->dev);
@@ -771,6 +817,8 @@ static int sensorhub_probe(struct platform_device *pdev)
 
 err_ready:
 	sensor_ready_notifier_chain_unregister(&sensorhub_ready_notifier);
+	unregister_pm_notifier(&sensorhub_pm_notifier);
+err_list:
 	sensor_list_exit();
 err_comm:
 	sensor_comm_exit();
@@ -796,6 +844,7 @@ static void sensorhub_remove(struct platform_device *pdev)
 {
 	struct sensorhub_dev *dev = &shub;
 
+	unregister_pm_notifier(&sensorhub_pm_notifier);
 	if (READ_ONCE(sensorhub_armed))
 		host_ready_exit();
 	sensor_ready_notifier_chain_unregister(&sensorhub_ready_notifier);

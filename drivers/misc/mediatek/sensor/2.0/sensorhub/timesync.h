@@ -30,7 +30,7 @@ int timesync_filter_init(struct timesync_filter *filter);
 void timesync_filter_exit(struct timesync_filter *filter);
 void timesync_start(void);
 void timesync_stop(void);
-void timesync_resume(void);
+void timesync_resume(bool ready);
 void timesync_suspend(void);
 int timesync_init(void);
 void timesync_exit(void);
