@@ -17,6 +17,7 @@
 #include <linux/io.h>
 #include <linux/thermal.h>
 #include <linux/reset.h>
+#include <linux/suspend.h>
 #include <linux/clk.h>
 #include <linux/bits.h>
 #include <linux/string.h>
@@ -1695,9 +1696,23 @@ static void lvts_remove(struct platform_device *pdev)
 	lvts_close(lvts_data);
 }
 
+static bool lvts_retain_in_s2idle(struct device *dev)
+{
+	/*
+	 * MT6895 retains the controllers in s2idle. Keep sensing and the
+	 * hardware trip points live. Closing the devices resets them and
+	 * the bootloader's calibration handoff only happens once at boot.
+	 */
+	return pm_suspend_target_state == PM_SUSPEND_TO_IDLE &&
+	       of_device_is_compatible(dev->of_node, "mediatek,mt6895-lvts");
+}
+
 static int lvts_suspend_noirq(struct device *dev)
 {
 	struct lvts_data *lvts_data;
+
+	if (lvts_retain_in_s2idle(dev))
+		return 0;
 
 	lvts_data = (struct lvts_data *) dev_get_drvdata(dev);
 	dev_info(dev, "[Thermal/LVTS]%s\n", __func__);
@@ -1711,6 +1726,9 @@ static int lvts_resume_noirq(struct device *dev)
 {
 	int ret;
 	struct lvts_data *lvts_data;
+
+	if (lvts_retain_in_s2idle(dev))
+		return 0;
 
 	lvts_data = (struct lvts_data *) dev_get_drvdata(dev);
 	dev_info(dev, "[Thermal/LVTS]%s\n", __func__);
