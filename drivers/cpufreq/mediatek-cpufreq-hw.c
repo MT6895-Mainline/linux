@@ -312,8 +312,12 @@ static int mtk_cpufreq_hw_cpu_init(struct cpufreq_policy *policy)
 	data = policy->driver_data;
 
 	latency = readl_relaxed(data->reg_bases[REG_FREQ_LATENCY]) * 1000;
-	if (!latency)
+	if (!latency || latency > 10 * NSEC_PER_MSEC) {
+		if (latency)
+			pr_warn("CPU%d: ignoring bogus transition latency %u ns\n",
+				policy->cpu, latency);
 		latency = CPUFREQ_DEFAULT_TRANSITION_LATENCY_NS;
+	}
 
 	policy->cpuinfo.transition_latency = latency;
 	policy->fast_switch_possible = true;
