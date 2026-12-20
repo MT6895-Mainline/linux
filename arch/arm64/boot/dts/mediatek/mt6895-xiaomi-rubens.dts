@@ -25,6 +25,22 @@
 #include "mt6895-rubens-camera.dtsi"
 #include "mt6895-rubens-apusys.dtsi"
 
+&soc {
+	/* LK preloads the audio firmware. Playback uses HiFi3 core A only. */
+	audio-decoder@1e000000 {
+		compatible = "mediatek,mt6895-adsp-decoder";
+		reg = <0x1e000000 0x8000>, <0x1e020000 0x8000>;
+		reg-names = "cfg", "dtcm";
+		interrupts = <GIC_SPI 645 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&topckgen CLK_TOP_ADSP_SEL>,
+			 <&topckgen CLK_TOP_ADSPPLL>,
+			 <&topckgen CLK_TOP_TCK_26M_MX9>;
+		clock-names = "adsp", "pll", "low";
+		power-domains = <&spm MT6895_POWER_DOMAIN_ADSP_TOP_DORMANT>;
+		memory-region = <&rubens_adsp_shared>;
+	};
+};
+
 / {
 	model = "Xiaomi Redmi K50";
 	compatible = "xiaomi,rubens", "mediatek,mt6895";
@@ -290,7 +306,7 @@
 			reg = <0x0 0xed6e0000 0x0 0x920000>;
 			no-map;
 		};
-		mblock-43-adsp_shared_reserved {
+		rubens_adsp_shared: mblock-43-adsp_shared_reserved {
 			reg = <0x0 0xf8000000 0x0 0x660000>;
 			no-map;
 		};
