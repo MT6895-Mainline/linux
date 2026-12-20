@@ -6,12 +6,9 @@
  * the MT6363 on the Dimensity 8100 / mt6895 xaga board) and reports
  * press/release via the input subsystem.
  *
- * The mainline MediaTek SPMI stack (spmi-mtk-pmif) does not yet provide
- * an SPMI-PMIC MFD with an interrupt domain (mtk-spmi-pmic is downstream
- * only), so the keys are polled here instead of using the PMIC IRQs.
- * The poll interval is short enough that key debounce behaviour is not
- * required from the driver (the PMIC debounces internally); we just
- * read the debounced status bits.
+ * Poll the debounced status for input and long-press handling while
+ * awake. During system sleep the poller is frozen, so use the MT6363
+ * power-key press interrupt provided by the SPMI MFD for wakeup.
  *
  * DT binding:
  *   pmic@4 {
@@ -27,6 +24,8 @@
 
 #include <linux/bits.h>
 #include <linux/input.h>
+#include <linux/interrupt.h>
+#include <linux/pm_wakeirq.h>
 #include <linux/reboot.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -137,8 +136,39 @@ static void mtk_keys_work(struct work_struct *work)
 	}
 
 reschedule:
-	schedule_delayed_work(&keys->poll_work,
-			      msecs_to_jiffies(MTK_KEYS_POLL_MS));
+	queue_delayed_work(system_freezable_wq, &keys->poll_work,
+			   msecs_to_jiffies(MTK_KEYS_POLL_MS));
+}
+
+static irqreturn_t mtk_keys_wake_irq(int irq, void *data)
+{
+	/* Keep a single producer of input events, even during resume. */
+	pm_wakeup_event(data, 0);
+	return IRQ_HANDLED;
+}
+
+static int mtk_keys_setup_wakeup(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	int irq, ret;
+
+	/* The first MFD resource is MT6363_IRQ_PWRKEY (press, not release). */
+	irq = platform_get_irq_optional(pdev, 0);
+	if (irq == -ENXIO)
+		return 0;
+	if (irq < 0)
+		return irq;
+
+	ret = devm_device_init_wakeup(dev);
+	if (ret)
+		return ret;
+
+	ret = devm_request_threaded_irq(dev, irq, NULL, mtk_keys_wake_irq,
+					IRQF_ONESHOT, "mt6363-pwrkey", dev);
+	if (ret)
+		return ret;
+
+	return devm_pm_set_wake_irq(dev, irq);
 }
 
 static int mtk_keys_parse(struct mtk_keys *keys)
@@ -294,8 +324,15 @@ static int mtk_keys_probe(struct platform_device *pdev)
 		if (error)
 			return error;
 
-		schedule_delayed_work(&keys->poll_work,
-				      msecs_to_jiffies(MTK_KEYS_POLL_MS));
+		if (keys->keys[0].wakeup) {
+			error = mtk_keys_setup_wakeup(pdev);
+			if (error)
+				return dev_err_probe(dev, error,
+						     "failed to set up power key wakeup\n");
+		}
+
+		queue_delayed_work(system_freezable_wq, &keys->poll_work,
+				   msecs_to_jiffies(MTK_KEYS_POLL_MS));
 	}
 
 	platform_set_drvdata(pdev, keys);
