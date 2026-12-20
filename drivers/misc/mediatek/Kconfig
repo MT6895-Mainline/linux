@@ -19,3 +19,5 @@ config MTK_APUSYS_MT6895
 	  Host interface for the MT6895 secure APU firmware loaded by LK.
 	  Provides the APUSYS middleware v2 device for MDLA workloads.
 	  The first open of /dev/apusys starts the remote processor.
+
+source "drivers/misc/mediatek/eccci/Kconfig"

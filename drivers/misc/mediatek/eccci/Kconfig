@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0
+config MTK_CCCI_MAINLINE
+	bool "MediaTek MT6895 CCCI modem support"
+	depends on ARCH_MEDIATEK && NET && MTK_TINYSYS_SCP_SUPPORT=y
+	help
+	  Provide the CCCI control ports, CCIF transport, SCP handshake and
+	  CCMNI network interfaces for the MT6895 modem.
+
+config MTK_CCCI_MAINLINE_DATAPATH_HIF
+	tristate "MT6895 CLDMA and DPMAIF data interfaces"
+	depends on MTK_CCCI_MAINLINE
+	help
+	  Enable the modem data interfaces used for mobile broadband.
+	  The CCIF control interface can also run without these drivers.
