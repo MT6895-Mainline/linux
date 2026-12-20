@@ -43,6 +43,8 @@
 	};
 
 	chosen {
+		/* Normal boot, native little-endian LK tag. */
+		atag,boot = [10 00 00 00 54 4f 4f 42 00 00 00 00 00 00 00 00];
 		/* Keep the panel console from blanking after 10 idle minutes. */
 		/*
 		 * deferred_probe_timeout=0: upstream xaga found that the
@@ -211,10 +213,12 @@
 			no-map;
 		};
 		mblock-37-ap_md_c_smem {
+			compatible = "mediatek,ap_md_c_smem";
 			reg = <0x0 0x8a000000 0x0 0x2360000>;
 			no-map;
 		};
 		mblock-36-ap_md_nc_smem {
+			compatible = "mediatek,ap_md_nc_smem";
 			reg = <0x0 0x8e000000 0x0 0x120000>;
 			no-map;
 		};
@@ -250,6 +254,7 @@
 			no-map;
 		};
 		mblock-31-ccci_tag_mem {
+			compatible = "mediatek,ccci_tag_mem";
 			reg = <0x0 0xbf6f0000 0x0 0x10000>;
 			no-map;
 		};
@@ -266,18 +271,22 @@
 			no-map;
 		};
 		mblock-32-md_mem_usage {
+			compatible = "mediatek,md_mem_usage";
 			reg = <0x0 0xd0000000 0x0 0x2630000>;
 			no-map;
 		};
 		mblock-33-md_mem_usage {
+			compatible = "mediatek,md_mem_usage";
 			reg = <0x0 0xd3000000 0x0 0x240000>;
 			no-map;
 		};
 		mblock-34-md_mem_usage {
+			compatible = "mediatek,md_mem_usage";
 			reg = <0x0 0xd4000000 0x0 0x77d0000>;
 			no-map;
 		};
 		mblock-35-md_mem_usage {
+			compatible = "mediatek,md_mem_usage";
 			reg = <0x0 0xed6e0000 0x0 0x920000>;
 			no-map;
 		};
@@ -780,3 +789,5 @@
 		status = "okay";
 	};
 };
+
+#include "mt6895-xiaomi-rubens-modem.dtsi"

@@ -922,6 +922,10 @@ extern char _binary_arch_arm64_boot_dts_mediatek_mt6895_xiaomi_xaga_dtb_end[];
  * so the calibration survives the swap without patching the FDT or allocating
  * memory before the linear map exists.
  */
+#ifdef CONFIG_XIAOMI_RUBENS
+#include "rubens-modem.h"
+#endif
+
 #define XAGA_DEVINFO_MAX_WORDS	400
 u32 xaga_devinfo_blob[1 + XAGA_DEVINFO_MAX_WORDS];	/* size + data */
 u32 xaga_devinfo_words;
@@ -1181,6 +1185,9 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 
 	/* Save LK's LVTS calibration blob before we replace its FDT below. */
 	xaga_capture_lk_devinfo(initial_boot_params);
+#ifdef CONFIG_XIAOMI_RUBENS
+	rubens_capture_modem(initial_boot_params);
+#endif
 
 	/* boot_command_line now holds LK's /chosen/bootargs, before we swap in
 	 * our embedded FDT below and re-read our own. Print it so we can see
@@ -1315,8 +1322,11 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	acpi_boot_table_init();
 
 	if (acpi_disabled) {
-		if (!IS_ENABLED(CONFIG_XIAOMI_RUBENS))
-			xaga_override_model();
+#ifdef CONFIG_XIAOMI_RUBENS
+		rubens_publish_modem();
+#else
+		xaga_override_model();
+#endif
 		unflatten_device_tree();
 	}
 
