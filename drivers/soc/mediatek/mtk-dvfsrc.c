@@ -8,7 +8,6 @@
 #include <linux/arm-smccc.h>
 #include <linux/bitfield.h>
 #include <linux/clk.h>
-#include <linux/devfreq.h>
 #include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -746,8 +745,53 @@ int mtk_dvfsrc_query_info(const struct device *dev, u32 cmd, int *data)
 }
 EXPORT_SYMBOL(mtk_dvfsrc_query_info);
 
-/* XAGA: instance whose DRAM SW_REQ floor is coupled to the GPU (see below). */
+/*
+ * MT6895 has one collector. Keep the clients' votes across probe order and
+ * serialize publication/removal with updates to the shared SW_REQ field.
+ */
+static DEFINE_SPINLOCK(dvfsrc_floor_lock);
 static struct mtk_dvfsrc *mtk_dvfsrc_mt6895;
+static u32 dvfsrc_floor_users[MTK_DVFSRC_FLOOR_USERS];
+
+static void mtk_dvfsrc_apply_dram_floor(struct mtk_dvfsrc *dvfsrc)
+{
+	u32 dram_opp = 0, val;
+	unsigned int i;
+
+	lockdep_assert_held(&dvfsrc_floor_lock);
+	for (i = 0; i < MTK_DVFSRC_FLOOR_USERS; i++)
+		dram_opp = max(dram_opp, dvfsrc_floor_users[i]);
+
+	/* VCORE is in the same register and has its own update path. */
+	guard(spinlock)(&dvfsrc->req_lock);
+	val = dvfsrc_readl(dvfsrc, DVFSRC_SW_REQ);
+	val &= ~DVFSRC_V4_SW_REQ_DRAM_LEVEL;
+	val |= FIELD_PREP(DVFSRC_V4_SW_REQ_DRAM_LEVEL, dram_opp);
+	dvfsrc_writel(dvfsrc, DVFSRC_SW_REQ, val);
+}
+
+void mtk_dvfsrc_set_dram_floor(enum mtk_dvfsrc_floor_user user, u32 dram_opp)
+{
+	if ((unsigned int)user >= MTK_DVFSRC_FLOOR_USERS ||
+	    dram_opp > FIELD_MAX(DVFSRC_V4_SW_REQ_DRAM_LEVEL))
+		return;
+
+	guard(spinlock_irqsave)(&dvfsrc_floor_lock);
+	if (dvfsrc_floor_users[user] == dram_opp)
+		return;
+
+	dvfsrc_floor_users[user] = dram_opp;
+	if (mtk_dvfsrc_mt6895)
+		mtk_dvfsrc_apply_dram_floor(mtk_dvfsrc_mt6895);
+}
+EXPORT_SYMBOL_GPL(mtk_dvfsrc_set_dram_floor);
+
+static void mtk_dvfsrc_detach_floors(void *data)
+{
+	guard(spinlock_irqsave)(&dvfsrc_floor_lock);
+	if (mtk_dvfsrc_mt6895 == data)
+		mtk_dvfsrc_mt6895 = NULL;
+}
 
 static int mtk_dvfsrc_probe(struct platform_device *pdev)
 {
@@ -814,8 +858,6 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
 		dvfsrc->curr_opps = &dvfsrc->dvd->opps_desc[dram_type];
 	}
 	platform_set_drvdata(pdev, dvfsrc);
-	if (of_device_is_compatible(pdev->dev.of_node, "mediatek,mt6895-dvfsrc"))
-		mtk_dvfsrc_mt6895 = dvfsrc;
 
 	/*
 	 * Seed the highest multimedia request before starting the collector, so
@@ -845,6 +887,14 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
 		if (ret)
 			dev_warn(&pdev->dev,
 				 "multimedia handover voltage not confirmed: %d\n", ret);
+
+		ret = devm_add_action_or_reset(&pdev->dev, mtk_dvfsrc_detach_floors, dvfsrc);
+		if (ret)
+			return ret;
+
+		guard(spinlock_irqsave)(&dvfsrc_floor_lock);
+		mtk_dvfsrc_mt6895 = dvfsrc;
+		mtk_dvfsrc_apply_dram_floor(dvfsrc);
 	}
 
 	/* Child providers may immediately submit synchronous voltage requests. */
@@ -1093,132 +1143,6 @@ static struct platform_driver mtk_dvfsrc_driver = {
 	},
 };
 module_platform_driver(mtk_dvfsrc_driver);
-
-/*
- * XAGA: GPU -> DRAM floor coupling.
- *
- * The DVFSRC hardware bandwidth voter is traffic-based; under a GPU load it
- * thrashes between levels and starves the GPU.  Android supplements it with
- * sustained software votes (ged/gpufreq/mmqos); do the same here by holding a
- * DRAM floor derived from the GPU frequency.  SW_REQ[15:12] is a floor, not a
- * pin: the hardware voters still lift DRAM above it on demand.
- *
- * This logic used to live in drivers/memory/mediatek/dvfsrc-pin.c, removed
- * when the generic MT6895 DVFSRC provider landed.  The interconnect provider
- * only writes SW_BW/SW_PEAK_BW/SW_HRT_BW, so SW_REQ stays free for this floor
- * and the two do not fight.
- */
-struct mtk_dvfsrc_gpu_map {
-	unsigned long min_freq;	/* inclusive */
-	u32 dram_opp;		/* raw SW_REQ[15:12] value */
-};
-
-static const struct mtk_dvfsrc_gpu_map mtk_dvfsrc_gpu_map[] = {
-	{ 600000000, 8 },	/* 6400 Mbps */
-	{ 400000000, 6 },	/* 5500 Mbps */
-	{ 0,         0 },	/* idle -> 800 Mbps floor */
-};
-
-static u32 mtk_dvfsrc_gpu_to_dram(unsigned long freq)
-{
-	unsigned int i;
-
-	for (i = 0; i < ARRAY_SIZE(mtk_dvfsrc_gpu_map); i++)
-		if (freq >= mtk_dvfsrc_gpu_map[i].min_freq)
-			return mtk_dvfsrc_gpu_map[i].dram_opp;
-
-	return 0;
-}
-
-/* Floors held on SW_REQ[15:12], one slot per user; the hardware serves the
- * highest. req_lock serialises updates.
- */
-static u32 dvfsrc_floor_users[MTK_DVFSRC_FLOOR_USERS];
-
-static void mtk_dvfsrc_apply_dram_floor(struct mtk_dvfsrc *dvfsrc)
-{
-	u32 dram_opp = 0, val;
-	unsigned int i;
-
-	for (i = 0; i < MTK_DVFSRC_FLOOR_USERS; i++)
-		dram_opp = max(dram_opp, READ_ONCE(dvfsrc_floor_users[i]));
-
-	val = dvfsrc_readl(dvfsrc, DVFSRC_SW_REQ);
-	val &= ~DVFSRC_V4_SW_REQ_DRAM_LEVEL;
-	val |= FIELD_PREP(DVFSRC_V4_SW_REQ_DRAM_LEVEL, dram_opp);
-	dvfsrc_writel(dvfsrc, DVFSRC_SW_REQ, val);
-}
-
-void mtk_dvfsrc_set_dram_floor(enum mtk_dvfsrc_floor_user user, u32 dram_opp)
-{
-	unsigned long flags;
-
-	if (!mtk_dvfsrc_mt6895 || user >= MTK_DVFSRC_FLOOR_USERS)
-		return;
-	if (dram_opp > FIELD_MAX(DVFSRC_V4_SW_REQ_DRAM_LEVEL))
-		return;
-
-	spin_lock_irqsave(&mtk_dvfsrc_mt6895->req_lock, flags);
-	dvfsrc_floor_users[user] = dram_opp;
-	mtk_dvfsrc_apply_dram_floor(mtk_dvfsrc_mt6895);
-	spin_unlock_irqrestore(&mtk_dvfsrc_mt6895->req_lock, flags);
-}
-EXPORT_SYMBOL_GPL(mtk_dvfsrc_set_dram_floor);
-
-static int mtk_dvfsrc_gpu_notify(struct notifier_block *nb,
-				 unsigned long event, void *ptr)
-{
-	struct devfreq_freqs *freqs = ptr;
-
-	if (event != DEVFREQ_POSTCHANGE || !mtk_dvfsrc_mt6895)
-		return NOTIFY_DONE;
-
-	mtk_dvfsrc_set_dram_floor(MTK_DVFSRC_FLOOR_GPU,
-				  mtk_dvfsrc_gpu_to_dram(freqs->new));
-	return NOTIFY_DONE;
-}
-
-static struct notifier_block mtk_dvfsrc_gpu_nb = {
-	.notifier_call = mtk_dvfsrc_gpu_notify,
-};
-
-static int __init mtk_dvfsrc_couple_gpu(void)
-{
-	struct device_node *np;
-	struct devfreq *gpu;
-	int ret;
-
-	if (!mtk_dvfsrc_mt6895)
-		return 0;
-
-	np = of_find_compatible_node(NULL, NULL, "arm,mali-valhall-csf");
-	if (!np) {
-		pr_warn("mtk-dvfsrc: no GPU node, DRAM floor stays static\n");
-		return 0;
-	}
-
-	gpu = devfreq_get_devfreq_by_node(np);
-	of_node_put(np);
-	if (IS_ERR_OR_NULL(gpu)) {
-		pr_warn("mtk-dvfsrc: no GPU devfreq, DRAM floor stays static\n");
-		return 0;
-	}
-
-	ret = devfreq_register_notifier(gpu, &mtk_dvfsrc_gpu_nb,
-					DEVFREQ_TRANSITION_NOTIFIER);
-	if (ret) {
-		pr_warn("mtk-dvfsrc: GPU notifier registration failed %d\n", ret);
-		return 0;
-	}
-
-	mtk_dvfsrc_set_dram_floor(MTK_DVFSRC_FLOOR_GPU,
-				  mtk_dvfsrc_gpu_to_dram(gpu->previous_freq));
-
-	pr_info("mtk-dvfsrc: GPU-coupled DRAM floor active (gpu=%lu Hz)\n",
-		gpu->previous_freq);
-	return 0;
-}
-late_initcall_sync(mtk_dvfsrc_couple_gpu);
 
 MODULE_AUTHOR("AngeloGioacchino Del Regno <angelogioacchino.delregno@collabora.com>");
 MODULE_AUTHOR("Dawei Chien <dawei.chien@mediatek.com>");

@@ -5,10 +5,12 @@
 #include <linux/devfreq.h>
 #include <linux/devfreq_cooling.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_opp.h>
 #include <linux/regulator/consumer.h>
 
+#include <linux/soc/mediatek/dvfsrc.h>
 #include <linux/soc/mediatek/mt6895_gpueb.h>
 
 #include <drm/drm_managed.h>
@@ -166,6 +168,9 @@ struct panthor_devfreq {
 	/** @current_frequency: Last frequency committed by the local or EB path. */
 	unsigned long current_frequency;
 
+	/** @dram_nb: MT6895 DRAM floor vote for the committed GPU frequency. */
+	struct notifier_block dram_nb;
+
 	/** @vstack: VSTACK rail (MT6368 BUCK2) for the stacks domain, or NULL. */
 	struct regulator *vstack;
 
@@ -193,6 +198,60 @@ struct panthor_devfreq {
 	 */
 	spinlock_t lock;
 };
+
+static void mt6895_gpu_dram_vote(unsigned long freq)
+{
+	u32 level = 0;
+
+	/* SW_REQ[15:12] is a minimum. The collector can still serve higher
+	 * bandwidth requests from the encoder or other hardware clients.
+	 */
+	if (freq >= 600000000)
+		level = 8;
+	else if (freq >= 400000000)
+		level = 6;
+
+	if (IS_REACHABLE(CONFIG_MTK_DVFSRC))
+		mtk_dvfsrc_set_dram_floor(MTK_DVFSRC_FLOOR_GPU, level);
+}
+
+static int mt6895_gpu_dram_notify(struct notifier_block *nb, unsigned long event, void *data)
+{
+	struct devfreq_freqs *freqs = data;
+
+	if (event == DEVFREQ_POSTCHANGE)
+		mt6895_gpu_dram_vote(freqs->new);
+
+	return NOTIFY_DONE;
+}
+
+static void mt6895_gpu_dram_release(void *data)
+{
+	mt6895_gpu_dram_vote(0);
+}
+
+static int mt6895_gpu_dram_init(struct device *dev, struct panthor_devfreq *pdevfreq)
+{
+	struct devfreq *df = pdevfreq->devfreq;
+	int ret;
+
+	/* Register against the actual GPU, which can probe after late_initcall.
+	 * On teardown detach the notifier before dropping the GPU's vote.
+	 */
+	ret = devm_add_action_or_reset(dev, mt6895_gpu_dram_release, NULL);
+	if (ret)
+		return ret;
+
+	pdevfreq->dram_nb.notifier_call = mt6895_gpu_dram_notify;
+	ret = devm_devfreq_register_notifier(dev, df, &pdevfreq->dram_nb,
+					    DEVFREQ_TRANSITION_NOTIFIER);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&df->lock);
+	mt6895_gpu_dram_vote(df->previous_freq);
+	return 0;
+}
 
 static int xaga_eb_commit(struct panthor_device *ptdev, unsigned long freq)
 {
@@ -505,6 +564,12 @@ int panthor_devfreq_init(struct panthor_device *ptdev)
 		return ret;
 	}
 
+	if (IS_REACHABLE(CONFIG_MTK_DVFSRC) && of_machine_is_compatible("mediatek,mt6895")) {
+		ret = mt6895_gpu_dram_init(dev, pdevfreq);
+		if (ret)
+			return dev_err_probe(dev, ret, "Failed to register GPU DRAM vote\n");
+	}
+
 	cooling = devfreq_cooling_em_register(pdevfreq->devfreq, NULL);
 	if (IS_ERR(cooling))
 		DRM_DEV_INFO(dev, "Failed to register cooling device\n");
@@ -521,7 +586,14 @@ void panthor_devfreq_resume(struct panthor_device *ptdev)
 
 	panthor_devfreq_reset(pdevfreq);
 
-	drm_WARN_ON(&ptdev->base, devfreq_resume_device(pdevfreq->devfreq));
+	if (drm_WARN_ON(&ptdev->base, devfreq_resume_device(pdevfreq->devfreq)))
+		return;
+
+	/* Resume need not generate a frequency transition. */
+	if (pdevfreq->dram_nb.notifier_call) {
+		guard(mutex)(&pdevfreq->devfreq->lock);
+		mt6895_gpu_dram_vote(pdevfreq->devfreq->previous_freq);
+	}
 }
 
 void panthor_devfreq_suspend(struct panthor_device *ptdev)
@@ -531,7 +603,11 @@ void panthor_devfreq_suspend(struct panthor_device *ptdev)
 	if (!pdevfreq || !pdevfreq->devfreq)
 		return;
 
-	drm_WARN_ON(&ptdev->base, devfreq_suspend_device(pdevfreq->devfreq));
+	if (drm_WARN_ON(&ptdev->base, devfreq_suspend_device(pdevfreq->devfreq)))
+		return;
+
+	if (pdevfreq->dram_nb.notifier_call)
+		mt6895_gpu_dram_vote(0);
 }
 
 void panthor_devfreq_record_busy(struct panthor_device *ptdev)
