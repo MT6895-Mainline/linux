@@ -436,6 +436,27 @@ void mtk_plane_get_comp_state(struct drm_plane *plane,
 }
 #endif
 
+static void mtk_plane_clean_scanout(struct drm_framebuffer *fb, bool force)
+{
+	struct mtk_drm_gem_obj *gem;
+	unsigned long start;
+
+	if (!fb || !fb->obj[0] || fb->obj[0]->import_attach)
+		return;
+
+	gem = to_mtk_gem_obj(fb->obj[0]);
+	if (!gem->kvaddr || gem->sec || (!force && !READ_ONCE(gem->needs_scanout_sync)))
+		return;
+
+	/*
+	 * A signalled GPU fence does not make ACE-Lite writes visible to
+	 * non-coherent OVL. Clean the entire allocation (including AFBC
+	 * headers and payload) through its contiguous kernel mapping.
+	 */
+	start = (unsigned long)gem->kvaddr;
+	dcache_clean_poc(start, start + gem->size);
+}
+
 static void mtk_plane_atomic_update(struct drm_plane *plane,
 				    struct drm_atomic_commit *atomic_state)
 {
@@ -506,6 +527,9 @@ static void mtk_plane_atomic_update(struct drm_plane *plane,
 		state->pending.width = width;
 		state->pending.height = height;
 	} else {
+		if (new_state->visible)
+			mtk_plane_clean_scanout(fb, false);
+
 		state->pending.enable = new_state->visible;
 		state->pending.pitch = fb->pitches[0];
 		state->pending.format = fb->format->format;
@@ -637,15 +661,9 @@ static int mtk_plane_get_scanout_buffer(struct drm_plane *plane,
 static void mtk_plane_panic_flush(struct drm_plane *plane)
 {
 	struct drm_plane_state *state = plane->state;
-	struct mtk_drm_gem_obj *gem;
 
-	if (!state || !state->fb || !state->fb->obj[0])
-		return;
-	gem = to_mtk_gem_obj(state->fb->obj[0]);
-	if (!gem->kvaddr)
-		return;
-	dcache_clean_poc((unsigned long)gem->kvaddr,
-			 (unsigned long)gem->kvaddr + gem->size);
+	if (state)
+		mtk_plane_clean_scanout(state->fb, true);
 }
 
 static const struct drm_plane_helper_funcs mtk_plane_helper_funcs = {

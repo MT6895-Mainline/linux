@@ -6,6 +6,7 @@
 #include <drm/drm_gem.h>
 #include <drm/drm_gem_dma_helper.h>
 #include <linux/dma-buf.h>
+#include <linux/dma-map-ops.h>
 #include <linux/dma-mapping.h>
 #include <drm/mediatek_drm.h>
 #include <linux/iommu.h>
@@ -475,6 +476,14 @@ struct sg_table *mtk_gem_prime_get_sg_table(struct drm_gem_object *obj)
 		kfree(sgt);
 		return ERR_PTR(ret);
 	}
+
+	/*
+	 * A PRIME importer can write through the CPU cache hierarchy even
+	 * though our own mapping is write-combined. Remember this for the
+	 * lifetime of the BO, including flips after the last handle closes.
+	 */
+	if (!dev_is_dma_coherent(priv->dma_dev))
+		WRITE_ONCE(mtk_gem->needs_scanout_sync, true);
 
 	DDPDBG("%s:%d sgt:0x%p ret:%d -\n",
 		   __func__, __LINE__,

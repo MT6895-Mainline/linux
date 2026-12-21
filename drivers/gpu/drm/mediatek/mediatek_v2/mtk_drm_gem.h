@@ -37,6 +37,7 @@ struct mtk_drm_gem_obj {
 	struct sg_table *sg;
 	bool sec;
 	bool is_dumb;
+	bool needs_scanout_sync;
 };
 
 #define to_mtk_gem_obj(x) container_of(x, struct mtk_drm_gem_obj, base)
