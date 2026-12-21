@@ -320,6 +320,7 @@ static int mtk_cpufreq_hw_cpu_init(struct cpufreq_policy *policy)
 	}
 
 	policy->cpuinfo.transition_latency = latency;
+	policy->transition_delay_us = 5000;
 	policy->fast_switch_possible = true;
 
 	/* HW should be in enabled state to proceed now */
