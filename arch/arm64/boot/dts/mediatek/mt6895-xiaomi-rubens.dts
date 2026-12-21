@@ -477,6 +477,27 @@
 	};
 };
 
+&gpu {
+	dma-coherent;
+};
+
+&dvfsrc {
+	regulators {
+		/* Safe at the lowest VCORE step, even if clock handover fails. */
+		assigned-clocks = <&topckgen CLK_TOP_MCU_ACP_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_D4_D4>;
+	};
+};
+
+&dvfsrc_vcore {
+	/* ACP shares its 273 and 416 MHz parents with the multimedia muxes. */
+	clocks = <&topckgen CLK_TOP_MCU_ACP_SEL>,
+		 <&topckgen CLK_TOP_UNIVPLL_D4_D4>,
+		 <&topckgen CLK_TOP_UNIVPLL_D5>,
+		 <&topckgen CLK_TOP_MAINPLL_D4>;
+	clock-names = "mcu-acp", "univpll-d4-d4", "univpll-d5", "mainpll-d4";
+};
+
 /* Live Rubens GPUEB shared window (mblock-39-me_GPUEB_SHARED). */
 &gpueb {
 	gpueb_mem_addr = <0x0 0x7c300000>;
