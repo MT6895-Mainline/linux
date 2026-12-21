@@ -303,12 +303,12 @@ ecc-size     = <0>;
 	status = "okay";
 
 	pmic: pmic {
-		compatible = "mediatek,mt6358";
+		compatible = "mediatek,mt6366", "mediatek,mt6358";
 		interrupt-controller;
 		interrupts-extended = <&pio 137 IRQ_TYPE_LEVEL_HIGH>;
 		#interrupt-cells = <2>;
 
-		mt6366_regulator: mt6366-regulator {
+		mt6366_regulator: regulators {
 			compatible = "mediatek,mt6366-regulator", "mediatek,mt6358-regulator";
 
 			vsys-ldo1-supply = <&reg_vsys>;
@@ -473,20 +473,6 @@ ecc-size     = <0>;
 				regulator-always-on;
 			};
 
-			mt6366_vcamio_reg: vcamio {
-				regulator-name = "vcamio";
-				regulator-min-microvolt = <1800000>;
-				regulator-max-microvolt = <1800000>;
-				regulator-enable-ramp-delay = <325>;
-			};
-
-			mt6366_vcamd_reg: vcamd {
-				regulator-name = "vcamd";
-				regulator-min-microvolt = <900000>;
-				regulator-max-microvolt = <1800000>;
-				regulator-enable-ramp-delay = <325>;
-			};
-
 			mt6366_vcn18_reg: vcn18 {
 				regulator-name = "vcn18";
 				regulator-min-microvolt = <1800000>;
@@ -600,15 +586,6 @@ ecc-size     = <0>;
 				regulator-always-on;
 			};
 
-			mt6366_vcama1_reg: vcama1 {
-				regulator-name = "vcama1";
-				regulator-min-microvolt = <1800000>;
-				regulator-max-microvolt = <3000000>;
-				regulator-enable-ramp-delay = <325>;
-				regulator-boot-on;
-				regulator-always-on;
-			};
-
 			mt6366_vemc_reg: vemc {
 				regulator-name = "vemc";
 				regulator-min-microvolt = <2900000>;
@@ -648,29 +625,11 @@ ecc-size     = <0>;
 				regulator-enable-ramp-delay = <270>;
 			};
 
-			mt6366_vcama2_reg: vcama2 {
-				regulator-name = "vcama2";
-				regulator-min-microvolt = <1800000>;
-				regulator-max-microvolt = <3000000>;
-				regulator-enable-ramp-delay = <325>;
-				regulator-boot-on;
-				regulator-always-on;
-			};
-
 			mt6366_vmc_reg: vmc {
 				regulator-name = "vmc";
 				regulator-min-microvolt = <2900000>;
 				regulator-max-microvolt = <3300000>;
 				regulator-enable-ramp-delay = <60>;
-				regulator-boot-on;
-				regulator-always-on;
-			};
-
-			mt6366_vldo28_reg: vldo28 {
-				regulator-name = "vldo28";
-				regulator-min-microvolt = <2800000>;
-				regulator-max-microvolt = <2800000>;
-				regulator-enable-ramp-delay = <270>;
 				regulator-boot-on;
 				regulator-always-on;
 			};
@@ -693,7 +652,7 @@ ecc-size     = <0>;
 		};
 
 		mt6358_rtc: rtc {
-			compatible = "mediatek,mt6358-rtc";
+			compatible = "mediatek,mt6366-rtc", "mediatek,mt6358-rtc";
 		};
 
 		mt6358_keys: keys {
