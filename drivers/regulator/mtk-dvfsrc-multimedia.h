@@ -4,9 +4,9 @@
 
 /* Caller supplies errno definitions and serializes all transactions. */
 #define MTK_MM_STEPS 5
-#define MTK_MM_MUXES 7
 
 struct mtk_mm_state {
+	unsigned int num_muxes;
 	unsigned int step;
 	int faulted;
 	int recovery_error;
@@ -35,7 +35,7 @@ static inline int mtk_mm_transition(struct mtk_mm_state *state,
 		if (ret)
 			goto fault;
 	}
-	for (i = 0; i < MTK_MM_MUXES; i++) {
+	for (i = 0; i < state->num_muxes; i++) {
 		ret = ops->parent(ctx, i, step);
 		if (ret)
 			goto fault;

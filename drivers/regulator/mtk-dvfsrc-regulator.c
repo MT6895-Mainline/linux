@@ -215,23 +215,32 @@ static const struct dvfsrc_regulator_pdata mt8196_data = {
 enum mt6895_mm_source {
 	MM_U6D2, MM_U5D2, MM_M5, MM_U4, MM_M5D2, MM_M4D2,
 	MM_MM4, MM_U4D2, MM_MM6, MM_U6, MM_TVD, MM_IMG2, MM_MM6D2,
+	/* Sources supplied by the optional ACP clock group on dvfsrc-vcore. */
+	MM_U4D4, MM_U5, MM_M4,
 	MM_SOURCE_COUNT,
+};
+
+enum mt6895_mm_mux {
+	MM_DISP0, MM_DISP1, MM_MMINFRA, MM_VENC, MM_VDEC, MM_MDP0, MM_MDP1,
+	MM_MCU_ACP,
 };
 
 static const char * const mt6895_mux_names[] = {
 	"disp0", "disp1", "mminfra", "venc", "vdec", "mdp0", "mdp1",
+	[MM_MCU_ACP] = "mcu-acp",
 };
 
 static const char * const mt6895_source_names[] = {
 	"univpll-d6-d2", "univpll-d5-d2", "mainpll-d5", "univpll-d4",
 	"mainpll-d5-d2", "mainpll-d4-d2", "mmpll-d4", "univpll-d4-d2",
 	"mmpll-d6", "univpll-d6", "tvdpll", "imgpll-d2", "mmpll-d6-d2",
+	"univpll-d4-d4", "univpll-d5", "mainpll-d4",
 };
 
 static const unsigned long mt6895_source_rates[] = {
 	208000000, 249600000, 436800000, 624000000, 218400000,
 	273000000, 687500000, 312000000, 458333333, 416000000,
-	594000000, 660000000, 229166667,
+	594000000, 660000000, 229166667, 156000000, 499200000, 546000000,
 };
 
 static const u8 mt6895_parents[][MTK_MM_STEPS] = {
@@ -242,13 +251,19 @@ static const u8 mt6895_parents[][MTK_MM_STEPS] = {
 	{ MM_M5D2, MM_U5D2, MM_U6, MM_TVD, MM_IMG2 },
 	{ MM_MM6D2, MM_M4D2, MM_M5, MM_U4, MM_U4 },
 	{ MM_MM6D2, MM_M4D2, MM_M5, MM_U4, MM_U4 },
+	/* mcu_acp_sel limits in the MT6895 VCORE frequency table. */
+	[MM_MCU_ACP] = { MM_U4D4, MM_M4D2, MM_U6, MM_U5, MM_M4 },
 };
+
+static_assert(ARRAY_SIZE(mt6895_parents) == ARRAY_SIZE(mt6895_mux_names));
+static_assert(ARRAY_SIZE(mt6895_source_names) == MM_SOURCE_COUNT);
+static_assert(ARRAY_SIZE(mt6895_source_rates) == MM_SOURCE_COUNT);
 
 struct mt6895_mm {
 	struct device *dev;
 	/* Serializes policy state and the voltage/clock transaction. */
 	struct mutex lock;
-	struct clk *mux[MTK_MM_MUXES];
+	struct clk *mux[ARRAY_SIZE(mt6895_mux_names)];
 	struct clk *source[MM_SOURCE_COUNT];
 	struct mtk_mm_state state;
 };
@@ -334,7 +349,7 @@ static unsigned int mt6895_mm_boot_floor(struct mt6895_mm *mm)
 	unsigned int i, step;
 	bool found = false;
 
-	for (i = 0; i < ARRAY_SIZE(mm->mux); i++) {
+	for (i = 0; i < mm->state.num_muxes; i++) {
 		unsigned long rate;
 
 		if (IS_ERR_OR_NULL(mm->mux[i]))
@@ -360,6 +375,10 @@ static unsigned int mt6895_mm_boot_floor(struct mt6895_mm *mm)
 static int mt6895_mm_init(struct device *dev, struct mt6895_mm **result,
 			  unsigned int *floor_sel)
 {
+	struct device_node *vcore __free(device_node) =
+		of_get_child_by_name(dev->of_node, "dvfsrc-vcore");
+	bool has_acp = vcore && of_property_present(vcore, "clocks");
+	unsigned int num_sources = has_acp ? MM_SOURCE_COUNT : MM_U4D4;
 	struct mt6895_mm *mm;
 	unsigned long rate, expected;
 	int i, j, ret;
@@ -368,6 +387,7 @@ static int mt6895_mm_init(struct device *dev, struct mt6895_mm **result,
 	if (!mm)
 		return -ENOMEM;
 	mm->dev = dev;
+	mm->state.num_muxes = has_acp ? ARRAY_SIZE(mm->mux) : MM_MCU_ACP;
 	mutex_init(&mm->lock);
 
 	/*
@@ -380,8 +400,13 @@ static int mt6895_mm_init(struct device *dev, struct mt6895_mm **result,
 		return -ENOMEM;
 
 	/* Freeze the policy's sources as well as its muxes against other writers. */
-	for (i = 0; i < MM_SOURCE_COUNT; i++) {
-		mm->source[i] = devm_clk_get(dev, mt6895_source_names[i]);
+	for (i = 0; i < num_sources; i++) {
+		const char *name = mt6895_source_names[i];
+
+		if (i >= MM_U4D4)
+			mm->source[i] = devm_get_clk_from_child(dev, vcore, name);
+		else
+			mm->source[i] = devm_clk_get(dev, name);
 		if (IS_ERR(mm->source[i])) {
 			ret = PTR_ERR(mm->source[i]);
 			goto err;
@@ -400,8 +425,13 @@ static int mt6895_mm_init(struct device *dev, struct mt6895_mm **result,
 			goto err;
 		}
 	}
-	for (i = 0; i < ARRAY_SIZE(mm->mux); i++) {
-		mm->mux[i] = devm_clk_get(dev, mt6895_mux_names[i]);
+	for (i = 0; i < mm->state.num_muxes; i++) {
+		const char *name = mt6895_mux_names[i];
+
+		if (i == MM_MCU_ACP)
+			mm->mux[i] = devm_get_clk_from_child(dev, vcore, name);
+		else
+			mm->mux[i] = devm_clk_get(dev, name);
 		if (IS_ERR(mm->mux[i])) {
 			ret = PTR_ERR(mm->mux[i]);
 			goto err;
@@ -450,7 +480,7 @@ static int mt6895_mm_init(struct device *dev, struct mt6895_mm **result,
 	 * Keep bootloader display roots running across handover. Engine gates
 	 * remain runtime managed; root gating needs separate coordination.
 	 */
-	for (i = 0; i < ARRAY_SIZE(mm->mux); i++) {
+	for (i = 0; i < mm->state.num_muxes; i++) {
 		ret = clk_prepare_enable(mm->mux[i]);
 		if (ret)
 			goto err;
@@ -460,7 +490,7 @@ static int mt6895_mm_init(struct device *dev, struct mt6895_mm **result,
 			goto err;
 	}
 	/* Align every mux with the step the rail was just asked for. */
-	for (i = 0; i < ARRAY_SIZE(mm->mux); i++) {
+	for (i = 0; i < mm->state.num_muxes; i++) {
 		ret = mt6895_mm_parent(mm, i, MTK_MM_STEPS - 1);
 		if (ret) {
 			dev_err_probe(dev, ret,
