@@ -9,9 +9,11 @@
 
 #include <linux/debugfs.h>
 #include <linux/fs.h>
+#include <linux/mfd/syscon.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/printk.h>
+#include <linux/regmap.h>
 #include <linux/seq_file.h>
 #include <linux/soc/mediatek/mt6895_gpueb.h>
 #include <linux/soc/mediatek/mtk_tinysys_ipi.h>
@@ -19,6 +21,10 @@
 #include "gpueb_ipi.h"
 #include "gpueb_reserved_mem.h"
 #include "gpufreq_ipi.h"
+
+#define MFG_TIMESTAMP			0x130
+#define MFG_TIMESTAMP_ENABLE		BIT(0)
+#define MFG_TIMESTAMP_SOC_TIMER		BIT(1)
 
 static DEFINE_MUTEX(gpueb_power_lock);
 static struct gpufreq_ipi_data gpueb_power_recv_msg;
@@ -155,6 +161,25 @@ bool mt6895_gpueb_available(void)
 }
 EXPORT_SYMBOL_GPL(mt6895_gpueb_available);
 
+static void mt6895_gpueb_enable_timestamp(void)
+{
+	struct regmap *mfg;
+	int ret;
+
+	/* The BG3D clock provider already registered the MFG_TOP regmap. */
+	mfg = syscon_regmap_lookup_by_compatible("mediatek,mt6895-mfg");
+	if (IS_ERR(mfg)) {
+		pr_warn_once("GPUEB: cannot access MFG_TOP for GPU timestamps: %pe\n", mfg);
+		return;
+	}
+
+	/* GPU_TIMESTAMP must count at the system timer rate reported by Panthor. */
+	ret = regmap_set_bits(mfg, MFG_TIMESTAMP,
+			      MFG_TIMESTAMP_ENABLE | MFG_TIMESTAMP_SOC_TIMER);
+	if (ret)
+		pr_warn_once("GPUEB: failed to enable GPU timestamps: %d\n", ret);
+}
+
 int mt6895_gpueb_power_control(unsigned int power_on)
 {
 	struct gpufreq_ipi_data msg = {};
@@ -181,6 +206,10 @@ int mt6895_gpueb_power_control(unsigned int power_on)
 		ret = gpueb_power_recv_msg.u.return_value;
 	else
 		ret = 0;
+
+	/* MFG_TOP loses its configuration when the GPU power domain is off. */
+	if (!ret && power_on)
+		mt6895_gpueb_enable_timestamp();
 
 	/* Downstream gpufreq_v2 sends ONLY CMD_POWER_CONTROL here when the EB
 	 * owns DVFS; the firmware restores its own boot OPP internally. Never
