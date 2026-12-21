@@ -57,6 +57,22 @@ properties:
   dvfsrc-vcore:
     description: DVFSRC-controlled SoC Vcore regulator
     $ref: regulator.yaml#
+    properties:
+      clocks:
+        description: |
+          Optional MT6895 accelerator coherency port mux and its additional
+          sources. The other two parents are shared with the multimedia
+          clocks on the regulator provider.
+        maxItems: 4
+      clock-names:
+        items:
+          - const: mcu-acp
+          - const: univpll-d4-d4
+          - const: univpll-d5
+          - const: mainpll-d4
+    dependencies:
+      clocks: [clock-names]
+      clock-names: [clocks]
     unevaluatedProperties: false
 
   dvfsrc-vscp:
@@ -87,5 +103,9 @@ allOf:
       properties:
         clocks: false
         clock-names: false
+        dvfsrc-vcore:
+          properties:
+            clocks: false
+            clock-names: false
 
 additionalProperties: false
