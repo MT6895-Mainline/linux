@@ -2165,6 +2165,8 @@ void panthor_vm_heaps_sizes(struct panthor_file *pfile, struct drm_memory_stats 
 	xa_unlock(&pfile->vms->xa);
 }
 
+#define ARM_LPAE_MAIR_ATTR_NC	0x44
+
 static u64 mair_to_memattr(u64 mair, bool coherent)
 {
 	u64 memattr = 0;
@@ -2174,12 +2176,17 @@ static u64 mair_to_memattr(u64 mair, bool coherent)
 		u8 in_attr = mair >> (8 * i), out_attr;
 		u8 outer = in_attr >> 4, inner = in_attr & 0xf;
 
-		/* For caching to be enabled, inner and outer caching policy
-		 * have to be both write-back, if one of them is write-through
-		 * or non-cacheable, we just choose non-cacheable. Device
-		 * memory is also translated to non-cacheable.
+		/* Without IOMMU_CACHE, io-pgtable-arm selects Normal NC and
+		 * sets SH_OS. On ACE-Lite the CPU maps these BOs write-back,
+		 * so use SHARED to snoop CPU caches while bypassing GPU caches.
+		 * This also covers the queue interfaces and CS sync objects.
 		 */
-		if (!(outer & 3) || !(outer & 4) || !(inner & 4)) {
+		if (coherent && in_attr == ARM_LPAE_MAIR_ATTR_NC) {
+			out_attr = AS_MEMATTR_AARCH64_SHARED |
+				   AS_MEMATTR_AARCH64_SH_MIDGARD_INNER |
+				   AS_MEMATTR_AARCH64_INNER_ALLOC_IMPL;
+		} else if (!(outer & 3) || !(outer & 4) || !(inner & 4)) {
+			/* Keep device memory and other non-WB mappings uncached. */
 			out_attr = AS_MEMATTR_AARCH64_INNER_OUTER_NC |
 				   AS_MEMATTR_AARCH64_SH_MIDGARD_INNER |
 				   AS_MEMATTR_AARCH64_INNER_ALLOC_EXPL(false, false);
