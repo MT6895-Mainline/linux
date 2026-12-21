@@ -405,7 +405,13 @@ static int mtk_pmic_keys_probe(struct platform_device *pdev)
 		return error;
 	}
 
-	mtk_pmic_keys_lp_reset_setup(keys, mtk_pmic_regs);
+	/*
+	 * Yunluo uses the MT6358 key layout, but the MT6366 long-press
+	 * reset fields differ. Keep the firmware reset policy intact.
+	 */
+	if (pmic_chip->chip_id != MT6366_CHIP_ID ||
+	    !of_machine_is_compatible("xiaomi,yunluo"))
+		mtk_pmic_keys_lp_reset_setup(keys, mtk_pmic_regs);
 
 	platform_set_drvdata(pdev, keys);
 
