@@ -43,6 +43,7 @@ properties:
       - items:
           - enum:
               - allwinner,sun55i-a523-mali
+              - mediatek,mt6789-mali
               - mediatek,mt8188-mali
               - mediatek,mt8192-mali
               - mediatek,mt8370-mali
@@ -187,6 +188,27 @@ allOf:
       properties:
         compatible:
           contains:
+            enum:
+              - mediatek,mt6789-mali
+              - mediatek,mt8183-mali
+    then:
+      required:
+        - sram-supply
+    else:
+      properties:
+        sram-supply: false
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6789-mali
+    then:
+      required:
+        - mali-supply
+  - if:
+      properties:
+        compatible:
+          contains:
             const: mediatek,mt8183-mali
     then:
       properties:
@@ -200,12 +222,8 @@ allOf:
             - const: core2
 
       required:
-        - sram-supply
         - power-domains
         - power-domain-names
-    else:
-      properties:
-        sram-supply: false
   - if:
       properties:
         compatible:
@@ -231,6 +249,7 @@ allOf:
         compatible:
           contains:
             enum:
+              - mediatek,mt6789-mali
               - mediatek,mt8186-mali
               - mediatek,mt8370-mali
     then:
