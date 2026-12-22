@@ -15,6 +15,8 @@
 #include <linux/platform_device.h>
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
+#include <linux/soc/mediatek/dvfsrc.h>
+#include <linux/spinlock.h>
 #include <linux/string.h>
 
 /* Provided to the xaga fake platform-profile bridge (drivers/misc). */
@@ -29,6 +31,7 @@ int mtk_cpufreq_apply_profile(const char *profile);
 #define TIMEOUT_USEC			300000
 
 #define FDVFS_FDIV_HZ (26 * 1000)
+#define MAX_CPU_DRAM_DOMAINS		8
 
 enum {
 	REG_FREQ_LUT_TABLE,
@@ -45,6 +48,10 @@ struct mtk_cpufreq_priv {
 	struct device *dev;
 	const struct mtk_cpufreq_variant *variant;
 	void __iomem *fdvfs;
+	bool cpu_dram_floor;
+	spinlock_t dram_lock;
+	u32 dram_floors[MAX_CPU_DRAM_DOMAINS];
+	u32 active_dram_floor;
 };
 
 struct mtk_cpufreq_domain {
@@ -54,6 +61,7 @@ struct mtk_cpufreq_domain {
 	struct resource *res;
 	void __iomem *base;
 	int nr_opp;
+	unsigned int domain_id;
 };
 
 struct mtk_cpufreq_variant {
@@ -137,18 +145,63 @@ static void mtk_cpufreq_hw_fdvfs_switch(unsigned int target_freq,
 	}
 }
 
+static u32 mtk_cpufreq_dram_level(unsigned int freq_khz)
+{
+	/*
+	 * Keep the MT6895 DVFSRC DRAM floor aligned with CPU demand: pure CPU
+	 * workloads do not trigger the GPU/VENC voters, leaving DRAM at its
+	 * default 800 MT/s floor otherwise.
+	 */
+	if (freq_khz >= 2200000)
+		return 8;
+	if (freq_khz >= 1500000)
+		return 6;
+	if (freq_khz >= 1000000)
+		return 4;
+
+	return 0;
+}
+
+static void mtk_cpufreq_update_dram_floor(struct mtk_cpufreq_domain *data,
+					  unsigned int freq_khz)
+{
+	struct mtk_cpufreq_priv *priv = data->parent;
+	u32 level, next = 0;
+	unsigned long flags;
+	unsigned int i;
+
+	if (!priv->cpu_dram_floor || data->domain_id >= MAX_CPU_DRAM_DOMAINS)
+		return;
+
+	level = mtk_cpufreq_dram_level(freq_khz);
+
+	spin_lock_irqsave(&priv->dram_lock, flags);
+	if (priv->dram_floors[data->domain_id] == level) {
+		spin_unlock_irqrestore(&priv->dram_lock, flags);
+		return;
+	}
+	priv->dram_floors[data->domain_id] = level;
+	for (i = 0; i < MAX_CPU_DRAM_DOMAINS; i++)
+		next = max(next, priv->dram_floors[i]);
+	if (next != priv->active_dram_floor) {
+		priv->active_dram_floor = next;
+		mtk_dvfsrc_set_dram_floor(MTK_DVFSRC_FLOOR_CPU, next);
+	}
+	spin_unlock_irqrestore(&priv->dram_lock, flags);
+}
+
 static int mtk_cpufreq_hw_target_index(struct cpufreq_policy *policy,
 				       unsigned int index)
 {
 	struct mtk_cpufreq_domain *data = policy->driver_data;
-	unsigned int target_freq;
+	unsigned int target_freq = policy->freq_table[index].frequency;
 
-	if (data->parent->fdvfs) {
-		target_freq = policy->freq_table[index].frequency;
+	if (data->parent->fdvfs)
 		mtk_cpufreq_hw_fdvfs_switch(target_freq, policy);
-	} else {
+	else
 		writel_relaxed(index, data->reg_bases[REG_FREQ_PERF_STATE]);
-	}
+
+	mtk_cpufreq_update_dram_floor(data, target_freq);
 
 	return 0;
 }
@@ -183,6 +236,8 @@ static unsigned int mtk_cpufreq_hw_fast_switch(struct cpufreq_policy *policy,
 		mtk_cpufreq_hw_fdvfs_switch(target_freq, policy);
 	else
 		writel_relaxed(index, data->reg_bases[REG_FREQ_PERF_STATE]);
+
+	mtk_cpufreq_update_dram_floor(data, policy->freq_table[index].frequency);
 
 	return policy->freq_table[index].frequency;
 }
@@ -245,6 +300,8 @@ static int mtk_cpu_resources_init(struct platform_device *pdev,
 
 	index = args.args[0];
 	of_node_put(args.np);
+
+	data->domain_id = index;
 
 	/*
 	 * In a cpufreq with hybrid DVFS, such as the MT8196, the first declared
@@ -337,6 +394,8 @@ static int mtk_cpufreq_hw_cpu_init(struct cpufreq_policy *policy)
 		pr_info("SVS of CPU%d is not enabled\n", policy->cpu);
 	}
 
+	mtk_cpufreq_update_dram_floor(data, mtk_cpufreq_hw_get(policy->cpu));
+
 	return 0;
 }
 
@@ -345,6 +404,8 @@ static void mtk_cpufreq_hw_cpu_exit(struct cpufreq_policy *policy)
 	struct mtk_cpufreq_domain *data = policy->driver_data;
 	struct resource *res = data->res;
 	void __iomem *base = data->base;
+
+	mtk_cpufreq_update_dram_floor(data, 0);
 
 	/* HW should be in paused state now */
 	writel_relaxed(0x0, data->reg_bases[REG_FREQ_ENABLE]);
@@ -457,6 +518,9 @@ static int mtk_cpufreq_hw_driver_probe(struct platform_device *pdev)
 
 	priv->variant = data;
 	priv->dev = &pdev->dev;
+	spin_lock_init(&priv->dram_lock);
+	priv->cpu_dram_floor = of_machine_is_compatible("xiaomi,rubens") &&
+			       IS_REACHABLE(CONFIG_MTK_DVFSRC);
 
 	if (priv->variant->init) {
 		ret = priv->variant->init(priv);
@@ -476,7 +540,11 @@ static int mtk_cpufreq_hw_driver_probe(struct platform_device *pdev)
 
 static void mtk_cpufreq_hw_driver_remove(struct platform_device *pdev)
 {
+	struct mtk_cpufreq_priv *priv = platform_get_drvdata(pdev);
+
 	cpufreq_unregister_driver(&cpufreq_mtk_hw_driver);
+	if (priv->cpu_dram_floor)
+		mtk_dvfsrc_set_dram_floor(MTK_DVFSRC_FLOOR_CPU, 0);
 }
 
 static const struct of_device_id mtk_cpufreq_hw_match[] = {
