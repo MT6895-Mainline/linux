@@ -272,7 +272,7 @@
 	ulposc: clock-ulposc {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
-		clock-freqency = <260000000>;
+		clock-frequency = <260000000>;
 		clock-output-names = "ulposc";
 	};
 
