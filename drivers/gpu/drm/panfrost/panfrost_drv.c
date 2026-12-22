@@ -7,11 +7,14 @@
 #include <asm/arch_timer.h>
 #endif
 
+#include <linux/clk.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/pagemap.h>
 #include <linux/platform_device.h>
+#include <linux/pm_opp.h>
 #include <linux/pm_runtime.h>
+#include <linux/regulator/consumer.h>
 #include <drm/panfrost_drm.h>
 #include <drm/drm_debugfs.h>
 #include <drm/drm_drv.h>
@@ -976,6 +979,12 @@ static int panfrost_probe(struct platform_device *pdev)
 
 	pfdev->coherent = device_get_dma_attr(&pdev->dev) == DEV_DMA_COHERENT;
 
+	if (pfdev->comp->prepare_power) {
+		err = pfdev->comp->prepare_power(pfdev);
+		if (err)
+			return err;
+	}
+
 	err = panfrost_device_init(pfdev);
 	if (err) {
 		if (err != -EPROBE_DEFER)
@@ -1093,6 +1102,78 @@ static const struct panfrost_compatible amlogic_data = {
 
 static const char * const mediatek_pm_domains[] = { "core0", "core1", "core2",
 						    "core3", "core4" };
+
+/*
+ * MT6789 VSRAM tracks VGPU above 750 mV and stays at 750 mV below it.
+ * Both rails must be on before the first shader domain brings up MFG0.
+ */
+#define MT6789_VSRAM_MIN_UV	750000
+
+static int mt6789_prepare_power(struct panfrost_device *pfdev)
+{
+	struct device *dev = pfdev->base.dev;
+	unsigned long rate, target_uv;
+	struct dev_pm_opp *opp;
+	struct clk *clk;
+	int ret, core_uv, sram_uv;
+
+	ret = panfrost_opp_init(pfdev);
+	if (ret)
+		return ret;
+
+	/* Changing the PLL rate under load requires a parking clock. */
+	if (!pfdev->pfdevfreq.opp_of_table_added)
+		return dev_err_probe(dev, -ENODEV, "missing GPU OPP table\n");
+
+	ret = dev_pm_opp_get_opp_count(dev);
+	if (ret < 0)
+		return ret;
+	if (ret != 1)
+		return dev_err_probe(dev, -EINVAL, "expected one GPU OPP\n");
+
+	clk = clk_get(dev, NULL);
+	if (IS_ERR(clk))
+		return dev_err_probe(dev, PTR_ERR(clk), "missing GPU clock\n");
+	rate = clk_get_rate(clk);
+	clk_put(clk);
+	if (!rate)
+		return dev_err_probe(dev, -EINVAL, "invalid GPU clock rate\n");
+
+	opp = dev_pm_opp_find_freq_exact(dev, rate, true);
+	if (IS_ERR(opp))
+		return dev_err_probe(dev, PTR_ERR(opp), "no OPP for %lu Hz\n", rate);
+	target_uv = dev_pm_opp_get_voltage(opp);
+	dev_pm_opp_put(opp);
+
+	if (!target_uv)
+		return dev_err_probe(dev, -EINVAL, "missing GPU OPP voltage\n");
+
+	/* Enable VGPU first. Managed cleanup drops VSRAM first on unbind. */
+	core_uv = devm_regulator_get_enable_read_voltage(dev, "mali");
+	if (core_uv < 0)
+		return dev_err_probe(dev, core_uv, "failed to enable core supply\n");
+	if ((unsigned long)core_uv != target_uv)
+		return dev_err_probe(dev, -ERANGE, "unexpected core supply: %d uV\n", core_uv);
+
+	sram_uv = devm_regulator_get_enable_read_voltage(dev, "sram");
+	if (sram_uv < 0)
+		return dev_err_probe(dev, sram_uv, "failed to enable SRAM supply\n");
+	if (sram_uv != max(core_uv, MT6789_VSRAM_MIN_UV))
+		return dev_err_probe(dev, -ERANGE, "unexpected SRAM supply: %d uV\n", sram_uv);
+
+	return 0;
+}
+
+static const struct panfrost_compatible mediatek_mt6789_data = {
+	.num_supplies = ARRAY_SIZE(default_supplies) - 1,
+	.supply_names = default_supplies,
+	.num_pm_domains = 2,
+	.pm_domain_names = mediatek_pm_domains,
+	.prepare_power = mt6789_prepare_power,
+	.pm_features = BIT(GPU_PM_RT),
+	.gpu_quirks = BIT(GPU_QUIRK_FORCE_AARCH64_PGTABLE),
+};
+
 /*
  * The old data with two power supplies for MT8183 is here only to
  * keep retro-compatibility with older devicetrees, as DVFS will
@@ -1171,6 +1252,7 @@ static const struct of_device_id dt_match[] = {
 	{ .compatible = "arm,mali-t880", .data = &default_data, },
 	{ .compatible = "arm,mali-bifrost", .data = &default_data, },
 	{ .compatible = "arm,mali-valhall-jm", .data = &default_data, },
+	{ .compatible = "mediatek,mt6789-mali", .data = &mediatek_mt6789_data },
 	{ .compatible = "mediatek,mt8183-mali", .data = &mediatek_mt8183_data },
 	{ .compatible = "mediatek,mt8183b-mali", .data = &mediatek_mt8183_b_data },
 	{ .compatible = "mediatek,mt8186-mali", .data = &mediatek_mt8186_data },

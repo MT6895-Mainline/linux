@@ -33,6 +33,7 @@ struct panfrost_devfreq {
 	spinlock_t lock;
 };
 
+int panfrost_opp_init(struct panfrost_device *pfdev);
 int panfrost_devfreq_init(struct panfrost_device *pfdev);
 void panfrost_devfreq_fini(struct panfrost_device *pfdev);
 
