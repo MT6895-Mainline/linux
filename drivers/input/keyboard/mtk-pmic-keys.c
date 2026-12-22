@@ -206,8 +206,14 @@ static irqreturn_t mtk_pmic_keys_irq_handler_thread(int irq, void *data)
 {
 	struct mtk_pmic_keys_info *info = data;
 	u32 key_deb, pressed;
+	int ret;
 
-	regmap_read(info->keys->regmap, info->regs->deb_reg, &key_deb);
+	ret = regmap_read(info->keys->regmap, info->regs->deb_reg, &key_deb);
+	if (ret) {
+		dev_err_ratelimited(info->keys->dev,
+				    "Failed to read key state: %d\n", ret);
+		return IRQ_HANDLED;
+	}
 
 	key_deb &= info->regs->deb_mask;
 
@@ -405,7 +411,13 @@ static int mtk_pmic_keys_probe(struct platform_device *pdev)
 		return error;
 	}
 
-	mtk_pmic_keys_lp_reset_setup(keys, mtk_pmic_regs);
+	/*
+	 * Yunluo uses the MT6358 key layout, but the MT6366 long-press
+	 * reset fields differ. Keep the firmware reset policy intact.
+	 */
+	if (pmic_chip->chip_id != MT6366_CHIP_ID ||
+	    !of_machine_is_compatible("xiaomi,yunluo"))
+		mtk_pmic_keys_lp_reset_setup(keys, mtk_pmic_regs);
 
 	platform_set_drvdata(pdev, keys);
 
