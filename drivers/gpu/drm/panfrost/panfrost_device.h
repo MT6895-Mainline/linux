@@ -107,6 +107,9 @@ struct panfrost_compatible {
 	/* Only required if num_pm_domains > 1. */
 	const char * const *pm_domain_names;
 
+	/* Optional preparation before powering up the GPU domains. */
+	int (*prepare_power)(struct panfrost_device *pfdev);
+
 	/* Vendor implementation quirks callback */
 	void (*vendor_quirk)(struct panfrost_device *pfdev);
 
