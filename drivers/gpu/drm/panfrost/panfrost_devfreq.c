@@ -116,16 +116,13 @@ static int panfrost_read_speedbin(struct device *dev)
 	return devm_pm_opp_set_supported_hw(dev, &val, 1);
 }
 
-int panfrost_devfreq_init(struct panfrost_device *pfdev)
+int panfrost_opp_init(struct panfrost_device *pfdev)
 {
-	int ret;
-	struct dev_pm_opp *opp;
-	unsigned long cur_freq;
 	struct device *dev = pfdev->base.dev;
-	struct devfreq *devfreq;
-	struct thermal_cooling_device *cooling;
-	struct panfrost_devfreq *pfdevfreq = &pfdev->pfdevfreq;
-	unsigned long freq = ULONG_MAX;
+	int ret;
+
+	if (pfdev->pfdevfreq.opp_of_table_added)
+		return 0;
 
 	if (pfdev->comp->num_supplies > 1) {
 		/*
@@ -157,7 +154,25 @@ int panfrost_devfreq_init(struct panfrost_device *pfdev)
 			ret = 0;
 		return ret;
 	}
-	pfdevfreq->opp_of_table_added = true;
+	pfdev->pfdevfreq.opp_of_table_added = true;
+
+	return 0;
+}
+
+int panfrost_devfreq_init(struct panfrost_device *pfdev)
+{
+	int ret;
+	struct dev_pm_opp *opp;
+	unsigned long cur_freq;
+	struct device *dev = pfdev->base.dev;
+	struct devfreq *devfreq;
+	struct thermal_cooling_device *cooling;
+	struct panfrost_devfreq *pfdevfreq = &pfdev->pfdevfreq;
+	unsigned long freq = ULONG_MAX;
+
+	ret = panfrost_opp_init(pfdev);
+	if (ret || !pfdevfreq->opp_of_table_added)
+		return ret;
 
 	spin_lock_init(&pfdevfreq->lock);
 
