@@ -27,6 +27,7 @@ enum mtk_dvfsrc_cmd {
 enum mtk_dvfsrc_floor_user {
 	MTK_DVFSRC_FLOOR_GPU = 0,
 	MTK_DVFSRC_FLOOR_VENC,
+	MTK_DVFSRC_FLOOR_CPU,
 	MTK_DVFSRC_FLOOR_USERS,
 };
 
