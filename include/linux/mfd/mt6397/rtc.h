@@ -37,6 +37,7 @@
 
 #define RTC_TC_SEC             0x000a
 #define RTC_TC_MTH_MASK        0x000f
+#define RTC_TC_YEA_MASK		0x007f
 /* Min, Hour, Dom... register offset to RTC_TC_SEC */
 #define RTC_OFFSET_SEC         0
 #define RTC_OFFSET_MIN         1
@@ -75,6 +76,7 @@ struct mt6397_rtc {
 	struct regmap           *regmap;
 	int                     irq;
 	u32                     addr_base;
+	u8			year_offset; /* Years after 1900 for counter zero */
 	const struct mtk_rtc_data *data;
 };
 
