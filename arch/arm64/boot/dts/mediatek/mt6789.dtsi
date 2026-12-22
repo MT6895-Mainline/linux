@@ -1305,7 +1305,7 @@
 			assigned-clock-parents = <&topckgen CLK_TOP_OSC_D10>;
 		};
 
-		ufsphy: ufs-phy@11fa0000 {
+		ufsphy: ufs-phy@1fa0000 {
 			compatible = "mediatek,mt6789-ufsphy",
 			             "mediatek,mt8183-ufsphy";
 			reg = <0 0x01fa0000 0 0xc000>;
