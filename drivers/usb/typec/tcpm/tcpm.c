@@ -6633,6 +6633,13 @@ static void _tcpm_cc_change(struct tcpm_port *port, enum typec_cc_status cc1,
 			tcpm_set_state(port, SRC_ATTACH_WAIT, 0);
 		else if (tcpm_port_is_debug_sink(port) || tcpm_port_is_sink(port))
 			tcpm_set_state(port, SNK_ATTACH_WAIT, 0);
+		else
+			/*
+			 * Some TCPCs stop DRP toggling on a non-attach result
+			 * such as a lone Ra (e-marker cable) seen in the source
+			 * phase.  Re-arm toggling instead of staying idle forever.
+			 */
+			tcpm_start_toggling(port, TYPEC_CC_RD);
 		break;
 	case CHECK_CONTAMINANT:
 		/* Wait for Toggling to be resumed */
