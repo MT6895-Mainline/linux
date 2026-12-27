@@ -104,6 +104,8 @@ void panthor_device_unplug(struct panthor_device *ptdev)
 	panthor_pwr_unplug(ptdev);
 
 	pm_runtime_dont_use_autosuspend(ptdev->base.dev);
+	if (ptdev->pm.gpueb)
+		pm_runtime_allow(ptdev->base.dev);
 	pm_runtime_put_sync_suspend(ptdev->base.dev);
 
 	/* If PM is disabled, we need to call the suspend handler manually. */
@@ -163,6 +165,15 @@ static bool panthor_device_is_initialized(struct panthor_device *ptdev)
 static void panthor_device_free_page(struct drm_device *ddev, void *data)
 {
 	__free_page(data);
+}
+
+static void panthor_gpueb_power_off(void *data)
+{
+	struct device *dev = data;
+	int ret = mt6895_gpueb_power_control(false);
+
+	if (ret)
+		dev_warn(dev, "Failed to release GPUEB power request: %d\n", ret);
 }
 
 int panthor_device_init(struct panthor_device *ptdev)
@@ -253,20 +264,25 @@ int panthor_device_init(struct panthor_device *ptdev)
 			return ret;
 	}
 
-#if IS_ENABLED(CONFIG_MTK_GPUEB)
-	/* MT6895: gpueb owns GPU power. Ask it to power on before touching any
-	 * GPU registers, otherwise panthor reads all-zero ID/features.
+	/*
+	 * MT6895 needs MFG power before the first register access. GPUEB
+	 * counts requests, so keep one across MCU restarts and GPU resets.
 	 */
-	if (of_machine_is_compatible("mediatek,mt6895") &&
-	    mt6895_gpueb_available()) {
-		ret = mt6895_gpueb_power_on();
+	if (of_machine_is_compatible("mediatek,mt6895") && mt6895_gpueb_available()) {
+		ret = mt6895_gpueb_power_control(true);
 		if (ret) {
-			dev_err(ptdev->base.dev,
-				"Failed to request GPUEB power-on before HW init: %d\n", ret);
+			dev_err_probe(ptdev->base.dev, ret,
+				      "Failed to request GPUEB GPU power-on\n");
 			goto err_rpm_put;
 		}
+
+		ret = devm_add_action_or_reset(ptdev->base.dev, panthor_gpueb_power_off,
+					       ptdev->base.dev);
+		if (ret)
+			goto err_rpm_put;
+
+		ptdev->pm.gpueb = true;
 	}
-#endif
 
 	ret = panthor_devfreq_init(ptdev);
 	if (ret)
@@ -313,18 +329,13 @@ int panthor_device_init(struct panthor_device *ptdev)
 	pm_runtime_set_autosuspend_delay(ptdev->base.dev, 50);
 	pm_runtime_use_autosuspend(ptdev->base.dev);
 
-#if IS_ENABLED(CONFIG_MTK_GPUEB)
-	/* Bring-up workaround for MT6895: keep panthor runtime-resumed while
-	 * gpueb is managing the GPU power state. Autosuspend/resume cycles can
-	 * leave the EB and Mali firmware out of sync and cause CSG timeouts.
-	 */
-	pm_runtime_forbid(ptdev->base.dev);
-	pr_info("XAGA-PANTHOR: GPU runtime PM forbidden\n");
-#endif
-
 	ret = drm_dev_register(&ptdev->base, 0);
 	if (ret)
 		goto err_disable_autosuspend;
+
+	/* Keep GPUEB-managed GPUs active by default to avoid CSG resume timeouts. */
+	if (ptdev->pm.gpueb)
+		pm_runtime_forbid(ptdev->base.dev);
 
 	pm_runtime_put_autosuspend(ptdev->base.dev);
 	return 0;

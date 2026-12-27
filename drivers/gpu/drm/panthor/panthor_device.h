@@ -318,6 +318,9 @@ struct panthor_device {
 
 		/** @recovery_needed: True when a resume attempt failed. */
 		atomic_t recovery_needed;
+
+		/** @gpueb: A GPUEB power request is held for the lifetime of the binding. */
+		bool gpueb;
 	} pm;
 
 	/** @profile_mask: User-set profiling flags for job accounting. */

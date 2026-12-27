@@ -11,10 +11,8 @@
 #include <linux/iopoll.h>
 #include <linux/iosys-map.h>
 #include <linux/mutex.h>
-#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
-#include <linux/soc/mediatek/mt6895_gpueb.h>
 
 #include <drm/drm_drv.h>
 #include <drm/drm_managed.h>
@@ -1136,19 +1134,6 @@ static int panthor_fw_start(struct panthor_device *ptdev)
 	ptdev->fw->booted = false;
 	panthor_irq_enable_events(&ptdev->fw->irq, ~0);
 	panthor_irq_resume(&ptdev->fw->irq);
-
-#if IS_REACHABLE(CONFIG_MTK_GPUEB)
-	if (of_machine_is_compatible("mediatek,mt6895") &&
-	    mt6895_gpueb_available()) {
-		int ret = mt6895_gpueb_power_on();
-
-		if (ret) {
-			drm_err(&ptdev->base,
-				"Failed to request GPUEB GPU power-on: %d\n", ret);
-			return ret;
-		}
-	}
-#endif
 
 	gpu_write(fw->iomem, MCU_CONTROL, MCU_CONTROL_AUTO);
 

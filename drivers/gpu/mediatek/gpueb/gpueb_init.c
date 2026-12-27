@@ -56,8 +56,6 @@ static int __mt_gpueb_pdrv_probe(struct platform_device *pdev);
  * ===============================================
  */
 
-static bool g_probe_done;
-static struct platform_device *g_pdev;
 static struct workqueue_struct *gpueb_logger_workqueue;
 
 #if IS_ENABLED(CONFIG_PM)
@@ -153,13 +151,8 @@ static int __mt_gpueb_pdrv_probe(struct platform_device *pdev)
 	int ret = 0;
 	unsigned int gpueb_support = 0;
 	unsigned int gpueb_logger_support = 0;
-	struct device_node *node;
 
 	gpueb_pr_info("@%s: GPUEB driver probe start\n", __func__);
-
-	node = of_find_matching_node(NULL, g_gpueb_of_match);
-	if (!node)
-		gpueb_pr_info("@%s: find GPUEB node failed\n", __func__);
 
 	of_property_read_u32(pdev->dev.of_node, "gpueb-support",
 			&gpueb_support);
@@ -217,8 +210,6 @@ static int __mt_gpueb_pdrv_probe(struct platform_device *pdev)
 	ssc_vlogic_bound_register_notifier(&gpueb_dbg_notifier);
 #endif
 
-	g_pdev = pdev;
-	g_probe_done = true;
 	gpueb_pr_info("@%s: GPUEB driver probe done\n", __func__);
 
 	return 0;

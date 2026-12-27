@@ -2,8 +2,11 @@
 #ifndef __MT6895_GPUEB_H
 #define __MT6895_GPUEB_H
 
+#include <linux/errno.h>
+#include <linux/types.h>
+
+#if IS_REACHABLE(CONFIG_MTK_GPUEB)
 int mt6895_gpueb_power_control(unsigned int power_on);
-int mt6895_gpueb_power_on(void);
 bool mt6895_gpueb_available(void);
 
 /*
@@ -14,5 +17,21 @@ bool mt6895_gpueb_available(void);
  * rails with the proper sequencing for that domain.
  */
 int mt6895_gpueb_commit(unsigned int target, unsigned int oppidx);
+#else
+static inline bool mt6895_gpueb_available(void)
+{
+	return false;
+}
+
+static inline int mt6895_gpueb_power_control(unsigned int power_on)
+{
+	return -ENODEV;
+}
+
+static inline int mt6895_gpueb_commit(unsigned int target, unsigned int oppidx)
+{
+	return -ENODEV;
+}
+#endif
 
 #endif

@@ -97,7 +97,7 @@ static int gpueb_power_init_locked(void)
 
 	shared_mem_pa = gpueb_get_reserve_mem_phys_by_name("MEM_ID_GPUFREQ");
 	shared_mem_size = gpueb_get_reserve_mem_size_by_name("MEM_ID_GPUFREQ");
-	if (!shared_mem_pa || !shared_mem_size)
+	if (!shared_mem_pa || shared_mem_size < GPUFREQ_STATUS_MEM_SZ)
 		return -ENOMEM;
 
 	msg.cmd_id = CMD_INIT_SHARED_MEM;
@@ -115,16 +115,12 @@ static int gpueb_power_init_locked(void)
 	gpueb_power_registered = true;
 	debugfs_create_file("gpueb_gpufreq_status", 0444, NULL, NULL,
 			    &gpueb_gpufreq_status_fops);
-	pr_info("XAGA-GPUEB: CMD_INIT_SHARED_MEM done\n");
 	return 0;
 }
-
-
 
 static int gpueb_power_commit_locked(int target, int oppidx)
 {
 	struct gpufreq_ipi_data msg = {};
-	static unsigned int commit_count;
 	int ret;
 
 	msg.cmd_id = CMD_COMMIT;
@@ -137,27 +133,23 @@ static int gpueb_power_commit_locked(int target, int oppidx)
 	if (ret != IPI_ACTION_DONE)
 		return -EIO;
 
-	if (commit_count++ < 64)
-		pr_info("XAGA-GPUEB: COMMIT target=%u idx=%d transport=%d ack=%d\n",
-			target, oppidx, ret, gpueb_power_recv_msg.u.return_value);
-
 	if (gpueb_power_recv_msg.u.return_value < 0)
 		return gpueb_power_recv_msg.u.return_value;
 
 	return 0;
 }
 
-
 bool mt6895_gpueb_available(void)
 {
 	struct device_node *np;
-	bool available;
+	u32 supported = 0;
 
 	np = of_find_compatible_node(NULL, NULL, "mediatek,gpueb");
-	available = np != NULL;
+	if (of_device_is_available(np))
+		of_property_read_u32(np, "gpueb-support", &supported);
 	of_node_put(np);
 
-	return available;
+	return supported != 0;
 }
 EXPORT_SYMBOL_GPL(mt6895_gpueb_available);
 
@@ -216,19 +208,13 @@ int mt6895_gpueb_power_control(unsigned int power_on)
 	 * commit OPP indexes from this path -- they are working-table indexes
 	 * and belong to the DVFS client via mt6895_gpueb_commit().
 	 */
-	pr_info("XAGA-GPUEB: power_control(%u) ret=%d\n", power_on, ret);
+	pr_debug("GPUEB: power_control(%u) ret=%d\n", power_on, ret);
 
 out:
 	mutex_unlock(&gpueb_power_lock);
 	return ret;
 }
 EXPORT_SYMBOL_GPL(mt6895_gpueb_power_control);
-
-int mt6895_gpueb_power_on(void)
-{
-	return mt6895_gpueb_power_control(true);
-}
-EXPORT_SYMBOL_GPL(mt6895_gpueb_power_on);
 
 int mt6895_gpueb_commit(unsigned int target, unsigned int oppidx)
 {

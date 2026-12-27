@@ -125,14 +125,6 @@ static const unsigned int xaga_eb_stack_freq[] = {
 #define XAGA_EB_TARGET_GPU	1	/* gpufreq_ipi.h TARGET_GPU   */
 #define XAGA_EB_TARGET_STACK	2	/* gpufreq_ipi.h TARGET_STACK */
 
-static bool xaga_eb_failed;
-static int xaga_eb_last_gpu_idx = -1;
-
-static bool xaga_eb_mode(void)
-{
-	return !xaga_eb_failed && mt6895_gpueb_available();
-}
-
 /* Nearest working-table entry at or below freq. Tables are sorted
  * highest-first, so scan from the top down.
  */
@@ -197,7 +189,18 @@ struct panthor_devfreq {
 	 * and panthor_devfreq_record_{busy,idle}().
 	 */
 	spinlock_t lock;
+
+	/** @gpueb_failed: Fall back to CCF after a failed GPUEB commit. */
+	bool gpueb_failed;
+
+	/** @last_gpu_idx: Last GPU OPP committed via GPUEB, or -1 at probe. */
+	int last_gpu_idx;
 };
+
+static bool panthor_uses_gpueb_dvfs(struct panthor_device *ptdev)
+{
+	return ptdev->pm.gpueb && !ptdev->devfreq->gpueb_failed;
+}
 
 static void mt6895_gpu_dram_vote(unsigned long freq)
 {
@@ -258,7 +261,8 @@ static int xaga_eb_commit(struct panthor_device *ptdev, unsigned long freq)
 	unsigned long sreq = min_t(unsigned long, freq, stack_max_rate);
 	int gidx = xaga_eb_gpu_idx(freq);
 	int sidx = xaga_eb_stack_idx(sreq);
-	bool up = xaga_eb_last_gpu_idx >= 0 && gidx < xaga_eb_last_gpu_idx;
+	int last = ptdev->devfreq->last_gpu_idx;
+	bool up = last >= 0 && gidx < last;
 	int ret;
 
 	/* Mirror downstream ordering: the core domain leads on the way up
@@ -276,11 +280,11 @@ static int xaga_eb_commit(struct panthor_device *ptdev, unsigned long freq)
 		dev_warn(ptdev->base.dev,
 			 "GPUEB commit failed (gpu=%d stack=%d): %d, falling back to CCF\n",
 			 gidx, sidx, ret);
-		xaga_eb_failed = true;
+		ptdev->devfreq->gpueb_failed = true;
 		return ret;
 	}
 
-	xaga_eb_last_gpu_idx = gidx;
+	ptdev->devfreq->last_gpu_idx = gidx;
 	ptdev->devfreq->current_frequency = freq;
 	return 0;
 }
@@ -317,7 +321,7 @@ static int panthor_devfreq_target(struct device *dev, unsigned long *freq,
 	 * and its private VSRAM rails -- instead of driving CCF and the
 	 * local regulator stack. Falls back to CCF on failure.
 	 */
-	if (xaga_eb_mode())
+	if (panthor_uses_gpueb_dvfs(ptdev))
 		return xaga_eb_commit(ptdev, *freq);
 
 	err = dev_pm_opp_set_rate(dev, *freq);
@@ -404,7 +408,7 @@ static int panthor_devfreq_get_cur_freq(struct device *dev, unsigned long *freq)
 {
 	struct panthor_device *ptdev = dev_get_drvdata(dev);
 
-	if (xaga_eb_mode())
+	if (panthor_uses_gpueb_dvfs(ptdev))
 		*freq = ptdev->devfreq->current_frequency;
 	else
 		*freq = clk_get_rate(ptdev->clks.core);
@@ -443,6 +447,7 @@ int panthor_devfreq_init(struct panthor_device *ptdev)
 		return -ENOMEM;
 
 	ptdev->devfreq = pdevfreq;
+	pdevfreq->last_gpu_idx = -1;
 
 	/* XAGA: optional VSTACK rail for the shader-complex domain. */
 	pdevfreq->vstack = devm_regulator_get_optional(dev, "vstack");
@@ -481,7 +486,7 @@ int panthor_devfreq_init(struct panthor_device *ptdev)
 
 	panthor_devfreq_reset(pdevfreq);
 
-	if (xaga_eb_mode())
+	if (panthor_uses_gpueb_dvfs(ptdev))
 		/* The EB restored its own boot OPP after POWER_CONTROL. */
 		cur_freq = 219000000;
 	else
@@ -528,7 +533,7 @@ int panthor_devfreq_init(struct panthor_device *ptdev)
 	 * Set the recommend OPP this will enable and configure the regulator
 	 * if any and will avoid a switch off by regulator_late_cleanup()
 	 */
-	if (!xaga_eb_mode()) {
+	if (!panthor_uses_gpueb_dvfs(ptdev)) {
 		ret = dev_pm_opp_set_opp(dev, opp);
 		dev_pm_opp_put(opp);
 		if (ret) {
