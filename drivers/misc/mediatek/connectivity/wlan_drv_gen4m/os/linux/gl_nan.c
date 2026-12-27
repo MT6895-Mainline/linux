@@ -30,7 +30,6 @@
 #include "precomp.h"
 #include "debug.h"
 #include "gl_os.h"
-#include "gl_wext.h"
 #include "wlan_lib.h"
 
 #include "gl_cfg80211.h"
@@ -71,38 +70,6 @@ struct wireless_dev *g_aprNanRoleWdev[NAN_BSS_INDEX_NUM];
 struct _GL_NAN_INFO_T g_aprNanMultiDev[NAN_BSS_INDEX_NUM];
 
 static unsigned char *nifname = NAN_INF_NAME2;
-
-#if CFG_ENABLE_WIFI_DIRECT_CFG_80211
-#endif
-
-static const struct iw_priv_args rNANIwPrivTable[] = {
-	{ IOCTL_GET_DRIVER, IW_PRIV_TYPE_CHAR | 2000, IW_PRIV_TYPE_CHAR | 2000,
-	  "driver" },
-};
-
-#if 0
-const struct iw_handler_def mtk_p2p_wext_handler_def = {
-	.num_standard =
-		(__u16) sizeof(rP2PIwStandardHandler) / sizeof(iw_handler),
-	/* .num_private = */
-	/*(__u16)sizeof(rP2PIwPrivHandler)/sizeof(iw_handler), */
-	.num_private_args =
-		(__u16) sizeof(rP2PIwPrivTable) / sizeof(struct iw_priv_args),
-	.standard = rP2PIwStandardHandler,
-	/* .private            = rP2PIwPrivHandler, */
-	.private_args = rP2PIwPrivTable,
-#if CFG_SUPPORT_P2P_RSSI_QUERY
-	.get_wireless_stats = mtk_p2p_wext_get_wireless_stats,
-#else
-	.get_wireless_stats = NULL,
-#endif
-};
-#endif
-
-/*******************************************************************************
- *                                 M A C R O S
- *******************************************************************************
- */
 
 /*******************************************************************************
  *                   F U N C T I O N   D E C L A R A T I O N S
@@ -1168,48 +1135,4 @@ netdev_tx_t nanHardStartXmit(IN struct sk_buff *prSkb,
 	kalHardStartXmit(prSkb, prDev, prGlueInfo, ucBssIndex);
 
 	return NETDEV_TX_OK;
-} /* end of p2pHardStartXmit() */
-
-/*----------------------------------------------------------------------------*/
-/*!
- * \brief To report the private supported IOCTLs table to user space.
- *
- * \param[in] prDev Net device requested.
- * \param[out] prIfReq Pointer to ifreq structure, content is copied back to
- *                  user space buffer in gl_iwpriv_table.
- *
- * \retval 0 For success.
- * \retval -E2BIG For user's buffer size is too small.
- * \retval -EFAULT For fail.
- *
- */
-/*----------------------------------------------------------------------------*/
-int mtk_nan_wext_get_priv(IN struct net_device *prDev,
-			  IN struct iw_request_info *info,
-			  IN OUT union iwreq_data *wrqu, IN OUT char *extra)
-{
-	struct iw_point *prData = (struct iw_point *)&wrqu->data;
-	uint16_t u2BufferSize = 0;
-
-	if (!prDev) {
-		DBGLOG(NAN, ERROR, "prDev error!\n");
-		return -EFAULT;
-	}
-
-	u2BufferSize = prData->length;
-
-	/* update our private table size */
-	prData->length =
-		(__u16)sizeof(rNANIwPrivTable) / sizeof(struct iw_priv_args);
-
-	if (u2BufferSize < prData->length)
-		return -E2BIG;
-
-	if (prData->length) {
-		if (copy_to_user(prData->pointer, rNANIwPrivTable,
-				 sizeof(rNANIwPrivTable)))
-			return -EFAULT;
-	}
-
-	return 0;
-} /* end of mtk_p2p_wext_get_priv() */
+}

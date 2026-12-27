@@ -83,9 +83,6 @@ struct _GL_NAN_INFO_T {
  *                           P R I V A T E   D A T A
  *******************************************************************************
  */
-int mtk_nan_wext_get_priv(IN struct net_device *prDev,
-			  IN struct iw_request_info *info,
-			  IN OUT union iwreq_data *wrqu, IN OUT char *extra);
 
 unsigned char nanLaunch(struct GLUE_INFO *prGlueInfo);
 

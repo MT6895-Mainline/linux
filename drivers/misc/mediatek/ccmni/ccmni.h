@@ -45,7 +45,6 @@
 	(strncmp(dev->name, "ccmni-lan", 9) == 0)
 #define  CCMNI_TX_PRINT_F	(0x1 << 0)
 #define MDT_TAG_PATTERN         0x46464646
-#define  CCMNI_FLT_NUM          32
 
 /* #define CCMNI_MET_DEBUG */
 #if defined(CCMNI_MET_DEBUG)
@@ -62,22 +61,6 @@ struct ccmni_ch {
 	int		   tx_ack;
 	int		   dl_ack;
 	int		   multiq;
-};
-
-struct ccmni_fwd_filter {
-	u16 ver;           /* ipv4 or ipv6*/
-	u8 s_pref;         /* mask number for source ip address */
-	u8 d_pref;         /* mask number for dest ip address */
-	union {
-		struct {
-			u32 saddr; /* source ip address */
-			u32 daddr; /* dest ip address */
-		} ipv4;
-		struct {
-			u32 saddr[4];
-			u32 daddr[4];
-		} ipv6;
-	};
 };
 
 struct ccmni_instance {
@@ -104,8 +87,6 @@ struct ccmni_instance {
 	unsigned int       tx_full_cnt[2];
 	unsigned int       tx_irq_cnt[2];
 	unsigned int       rx_gro_cnt;
-	unsigned int       flt_cnt;
-	struct ccmni_fwd_filter flt_tbl[CCMNI_FLT_NUM];
 #if defined(CCMNI_MET_DEBUG)
 	unsigned long      rx_met_time;
 	unsigned long      tx_met_time;

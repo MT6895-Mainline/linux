@@ -294,113 +294,6 @@ static void ccmni_gro_flush(struct ccmni_instance *ccmni)
 }
 #endif
 
-static inline int ccmni_forward_rx(struct ccmni_instance *ccmni,
-	struct sk_buff *skb)
-{
-	bool flt_ok = false;
-	bool flt_flag = true;
-	unsigned int pkt_type;
-	struct iphdr *iph;
-	struct ipv6hdr *iph6;
-	struct ccmni_fwd_filter flt_tmp;
-	unsigned int i, j;
-	u16 mask;
-	u32 *addr1, *addr2;
-
-	if (ccmni->flt_cnt) {
-		for (i = 0; i < CCMNI_FLT_NUM; i++) {
-			flt_tmp = ccmni->flt_tbl[i];
-			pkt_type = skb->data[0] & 0xF0;
-			if (!flt_tmp.ver || (flt_tmp.ver != pkt_type))
-				continue;
-
-			if (pkt_type == IPV4_VERSION) {
-				iph = (struct iphdr *)skb->data;
-				mask = flt_tmp.s_pref;
-				addr1 = &iph->saddr;
-				addr2 = &flt_tmp.ipv4.saddr;
-				flt_flag = true;
-				for (j = 0; flt_flag && j < 2; j++) {
-					if (mask &&
-						(addr1[0] >> (32 - mask) !=
-						addr2[0] >> (32 - mask))) {
-						flt_flag = false;
-						break;
-					}
-					mask = flt_tmp.d_pref;
-					addr1 = &iph->daddr;
-					addr2 = &flt_tmp.ipv4.daddr;
-				}
-			} else if (pkt_type == IPV6_VERSION) {
-				iph6 = (struct ipv6hdr *)skb->data;
-				mask = flt_tmp.s_pref;
-				addr1 = iph6->saddr.s6_addr32;
-				addr2 = flt_tmp.ipv6.saddr;
-				flt_flag = true;
-				for (j = 0; flt_flag && j < 2; j++) {
-					if (mask == 0) {
-						mask = flt_tmp.d_pref;
-						addr1 = iph6->daddr.s6_addr32;
-						addr2 = flt_tmp.ipv6.daddr;
-						continue;
-					}
-					if (mask <= 32 &&
-						(addr1[0] >> (32 - mask) !=
-						addr2[0] >> (32 - mask))) {
-						flt_flag = false;
-						break;
-					}
-					if (mask <= 64 &&
-						(addr1[0] != addr2[0] ||
-						addr1[1] >> (64 - mask) !=
-						addr2[1] >> (64 - mask))) {
-						flt_flag = false;
-						break;
-					}
-					if (mask <= 96 &&
-						(addr1[0] != addr2[0] ||
-						addr1[1] != addr2[1] ||
-						addr1[2] >> (96 - mask) !=
-						addr2[2] >> (96 - mask))) {
-						flt_flag = false;
-						break;
-					}
-					if (mask <= 128 &&
-						(addr1[0] != addr2[0] ||
-						addr1[1] != addr2[1] ||
-						addr1[2] != addr2[2] ||
-						addr1[3] >> (128 - mask) !=
-						addr2[3] >> (128 - mask))) {
-						flt_flag = false;
-						break;
-					}
-					mask = flt_tmp.d_pref;
-					addr1 = iph6->daddr.s6_addr32;
-					addr2 = flt_tmp.ipv6.daddr;
-				}
-			}
-			if (flt_flag) {
-				flt_ok = true;
-				break;
-			}
-		}
-
-		if (flt_ok) {
-			skb->ip_summed = CHECKSUM_NONE;
-			skb_set_mac_header(skb, -ETH_HLEN);
-
-			if (!in_interrupt())
-				netif_rx(skb);
-			else
-				netif_rx(skb);
-			return NETDEV_TX_OK;
-		}
-	}
-
-	return -1;
-}
-
-
 /********************netdev register function********************/
 static u16 ccmni_select_queue(struct net_device *dev, struct sk_buff *skb,
 	struct net_device *sb_dev/*, select_queue_fallback_t fallback */)
@@ -476,11 +369,11 @@ static int ccmni_open(struct net_device *dev)
 				msecs_to_jiffies(500));
 
 	CCMNI_INF_MSG(ccmni->md_id,
-		"%s_Open:cnt=(%d,%d), md_ab=0x%X, gro=(%llx, %ld), flt_cnt=%d\n",
+		"%s_Open:cnt=(%d,%d), md_ab=0x%X, gro=(%llx, %ld)\n",
 		dev->name, atomic_read(&ccmni->usage),
 		atomic_read(&ccmni_tmp->usage),
 		ccmni_ctl->ccci_ops->md_ability,
-		dev->features, gro_flush_timer, ccmni->flt_cnt);
+		dev->features, gro_flush_timer);
 
 	if (s_call_times == 0)
 		set_ccmni_rps(0x70);
@@ -551,9 +444,6 @@ static netdev_tx_t ccmni_start_xmit(struct sk_buff *skb, struct net_device *dev)
 	char tag_name[32] = { '\0' };
 	unsigned int tag_id = 0;
 #endif
-
-	if (ccmni_forward_rx(ccmni, skb) == NETDEV_TX_OK)
-		return NETDEV_TX_OK;
 
 	/* if data_len=1500 with mac_header for ccmni-lan,
 	 * skb->len>MTU,so it must before MTU judgement

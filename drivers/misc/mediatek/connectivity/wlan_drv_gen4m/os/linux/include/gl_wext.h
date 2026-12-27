@@ -331,15 +331,6 @@ extern const struct iw_handler_def wext_handler_def;
  *                  F U N C T I O N   D E C L A R A T I O N S
  *******************************************************************************
  */
-/* wireless extensions' ioctls */
-int wext_support_ioctl(IN struct net_device *prDev,
-		       IN struct ifreq *prIfReq, IN int i4Cmd);
-
-int
-wext_set_rate(IN struct net_device *prNetDev,
-	      IN struct iw_request_info *prIwReqInfo,
-	      IN struct iw_param *prRate, IN char *pcExtra);
-
 void
 wext_indicate_wext_event(IN struct GLUE_INFO *prGlueInfo,
 			 IN unsigned int u4Cmd, IN unsigned char *pucData,
