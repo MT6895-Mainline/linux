@@ -490,6 +490,6 @@ void ssusb_otg_switch_exit(struct ssusb_mtk *ssusb)
 		device_remove_group(ssusb->dev, &ssusb_recovery_group);
 		otg_sx->recovery_registered = false;
 	}
-	cancel_work_sync(&otg_sx->dr_work);
+	disable_work_sync(&otg_sx->dr_work);
 	usb_role_switch_unregister(otg_sx->role_sw);
 }

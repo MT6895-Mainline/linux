@@ -427,8 +427,8 @@ int mtk_build_eint(struct mtk_pinctrl *hw, struct platform_device *pdev)
 	if (eint_node) {
 		for (j = 0; j < count_reg_names; j++) {
 			hw->eint->base[j] = of_iomap(eint_node, j);
-			if (IS_ERR(hw->eint->base[j])) {
-				ret = PTR_ERR(hw->eint->base[j]);
+			if (!hw->eint->base[j]) {
+				ret = -ENOMEM;
 				of_node_put(eint_node);
 				goto err_free_eint;
 			}
@@ -437,8 +437,8 @@ int mtk_build_eint(struct mtk_pinctrl *hw, struct platform_device *pdev)
 	} else {
 		for (i = hw->soc->nbase_names, j = 0; i < count_reg_names + hw->soc->nbase_names; i++, j++) {
 			hw->eint->base[j] = of_iomap(np, i);
-			if (IS_ERR(hw->eint->base[j])) {
-				ret = PTR_ERR(hw->eint->base[j]);
+			if (!hw->eint->base[j]) {
+				ret = -ENOMEM;
 				goto err_free_eint;
 			}
 		}
