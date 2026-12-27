@@ -12,6 +12,7 @@
 #include <linux/uaccess.h>
 #include <linux/wait.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/poll.h>
 #include <linux/proc_fs.h>
 #include <linux/icmpv6.h>
@@ -311,7 +312,9 @@ int port_dev_open(struct inode *inode, struct file *file)
 		CCCI_ERROR_LOG(0, CHAR, "port_get_by_node fail\n");
 		return -1;
 	}
-	if (port->rx_ch != CCCI_CCB_CTRL && atomic_read(&port->usage_cnt)) {
+	if (port->rx_ch == CCCI_CCB_CTRL)
+		atomic_inc(&port->usage_cnt);
+	else if (atomic_cmpxchg(&port->usage_cnt, 0, 1)) {
 		CCCI_ERROR_LOG(port->md_id, CHAR,
 			"port %s open fail with EBUSY\n", port->name);
 		return -EBUSY;
@@ -320,7 +323,6 @@ int port_dev_open(struct inode *inode, struct file *file)
 	CCCI_NORMAL_LOG(md_id, CHAR,
 		"port %s open with flag %X by %s\n", port->name, file->f_flags,
 		current->comm);
-	atomic_inc(&port->usage_cnt);
 	file->private_data = port;
 	nonseekable_open(inode, file);
 	port_user_register(port);
@@ -335,12 +337,11 @@ int port_dev_close(struct inode *inode, struct file *file)
 	int clear_cnt = 0;
 	int md_id = port->md_id;
 
-	/* 0. decrease usage count, so when we ask more,
-	 * the packet can be dropped in recv_request
+	/* Serialize the final close and purge with the RX ownership check.
+	 * A new reader must not lose its first packet to the old close.
 	 */
-	atomic_dec(&port->usage_cnt);
-	/* 1. purge Rx request list */
 	spin_lock_irqsave(&port->rx_skb_list.lock, flags);
+	atomic_dec(&port->usage_cnt);
 	while ((skb = __skb_dequeue(&port->rx_skb_list)) != NULL) {
 		ccci_free_skb(skb);
 		clear_cnt++;
@@ -746,6 +747,13 @@ static inline int port_struct_init(struct port_t *port,
 	port->port_proxy = port_p;
 	port->md_id = port_p->md_id;
 
+	/* Rubens has an optional speech client. Unclaimed indications must
+	 * not fill its receive queue and stall the shared MD1 control ring.
+	 */
+	if (port->md_id == MD_SYS1 && port->rx_ch == CCCI_PCM_RX &&
+	    of_machine_is_compatible("xiaomi,rubens"))
+		port->flags |= PORT_F_RX_WHEN_OPEN;
+
 	port->rx_wakelock = wakeup_source_register(NULL, port->name);
 	if (!port->rx_wakelock) {
 		CCCI_ERROR_LOG(port->md_id, TAG,
@@ -989,6 +997,11 @@ int port_recv_skb(struct port_t *port, struct sk_buff *skb)
 	u64 ts_nsec;
 
 	spin_lock_irqsave(&port->rx_skb_list.lock, flags);
+	if ((port->flags & PORT_F_RX_WHEN_OPEN) && !atomic_read(&port->usage_cnt)) {
+		port->rx_drop_cnt++;
+		spin_unlock_irqrestore(&port->rx_skb_list.lock, flags);
+		return -CCCI_ERR_DROP_PACKET;
+	}
 	CCCI_DEBUG_LOG(port->md_id, TAG,
 		"recv on %s, len=%d\n", port->name,
 		port->rx_skb_list.qlen);
