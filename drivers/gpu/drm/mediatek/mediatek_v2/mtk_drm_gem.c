@@ -209,10 +209,8 @@ struct mtk_drm_gem_obj *mtk_drm_fb_gem_insert(struct drm_device *dev,
 		int map_ret = domain ? iommu_map(domain, fb_base, fb_base, vramsize,
 				IOMMU_READ | IOMMU_WRITE, GFP_KERNEL) : -ENODEV;
 
-		pr_err("XAGA-FBIOMMU: comp=%p domain=%p map_ret=%d fb_base=%pa vram=0x%x\n",
-			comp, domain, map_ret, &fb_base, vramsize);
-		if (map_ret == -EEXIST)
-			pr_err("XAGA-FBIOMMU: already mapped (LK region re-attach?)\n");
+		if (map_ret && map_ret != -EEXIST)
+			dev_warn(dev->dev, "Failed to map boot framebuffer: %d\n", map_ret);
 	}
 
 	DDPINFO("%s cookie = %p dma_addr = %pad size = %zu\n", __func__,
@@ -499,12 +497,6 @@ mtk_gem_prime_import_sg_table(struct drm_device *dev,
 			      struct sg_table *sg)
 {
 	struct mtk_drm_gem_obj *mtk_gem;
-#ifdef IF_ZERO
-	int ret;
-	struct scatterlist *s;
-	unsigned int i, last_len = 0, error_cnt = 0;
-	dma_addr_t expected, last_iova = 0;
-#endif
 
 	DDPDBG("%s:%d dev:0x%p, attach:0x%p, sg:0x%p +\n",
 			__func__, __LINE__,
@@ -520,52 +512,11 @@ mtk_gem_prime_import_sg_table(struct drm_device *dev,
 		return ERR_PTR(PTR_ERR(mtk_gem));
 	}
 
-#ifdef IF_ZERO
-	expected = sg_dma_address(sg->sgl);
-	for_each_sg(sg->sgl, s, sg->nents, i) {
-		if (sg_dma_address(s) != expected) {
-			if (!error_cnt)
-				DDPPR_ERR("sg_table is not contiguous %u\n",
-					  sg->nents);
-			DDPPR_ERR("exp:0x%llx,cur:0x%llx/%u,last:0x%llx+0x%x\n",
-				  expected, sg_dma_address(s),
-				  i, last_iova, last_len);
-			if (error_cnt++ > 5)
-				break;
-		}
-		last_iova = sg_dma_address(s);
-		last_len = sg_dma_len(s);
-		expected = sg_dma_address(s) + sg_dma_len(s);
-	}
-	if (error_cnt) {
-		ret = -EINVAL;
-		goto err_gem_free;
-	}
-#endif
-
-	{
-		/* The display engine programs one base address per plane, so an imported
-		 * buffer must be contiguous in IOVA space.  Log the first offenders. */
-		static int s_nc_logged;
-		struct scatterlist *s;
-		unsigned int i;
-		dma_addr_t expected = sg_dma_address(sg->sgl);
-		int breaks = 0;
-
-		for_each_sg(sg->sgl, s, sg->nents, i) {
-			if (sg_dma_address(s) != expected)
-				breaks++;
-			expected = sg_dma_address(s) + sg_dma_len(s);
-		}
-		if (s_nc_logged < 40) {
-			s_nc_logged++;
-			DDPPR_ERR("import: nents=%u breaks=%d size=%zu addr=0x%llx%s comm=%s[%d]\n",
-				  sg->nents, breaks, attach->dmabuf->size,
-				  (unsigned long long)sg_dma_address(sg->sgl),
-				  breaks ? " NOT-CONTIGUOUS" : "",
-				  current->comm, current->pid);
-		}
-	}
+	/* The display engine programs a single IOVA per plane. */
+	if (drm_prime_get_contiguous_size(sg) < attach->dmabuf->size)
+		dev_warn_ratelimited(dev->dev,
+				     "Non-contiguous display buffer: nents=%u size=%zu\n",
+				     sg->nents, attach->dmabuf->size);
 
 	mtk_gem->sec = false;
 	mtk_gem->dma_addr = sg_dma_address(sg->sgl);
@@ -580,12 +531,6 @@ mtk_gem_prime_import_sg_table(struct drm_device *dev,
 			mtk_gem->sg);
 
 	return &mtk_gem->base;
-
-#ifdef IF_ZERO
-err_gem_free:
-	kfree(mtk_gem);
-	return ERR_PTR(ret);
-#endif
 }
 
 int mtk_gem_map_offset_ioctl(struct drm_device *drm, void *data,

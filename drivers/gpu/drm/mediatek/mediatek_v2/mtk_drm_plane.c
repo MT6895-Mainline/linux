@@ -11,6 +11,7 @@
 #include <drm/drm_framebuffer.h>
 #include <drm/drm_gem_framebuffer_helper.h>
 #include <drm/drm_panic.h>
+#include <drm/drm_panic_helper.h>
 #include <linux/iosys-map.h>
 #include <asm/cacheflush.h>
 #include <linux/mailbox_controller.h>
@@ -319,6 +320,7 @@ static const struct drm_plane_funcs mtk_plane_funcs = {
 	.atomic_set_property = mtk_plane_atomic_set_property,
 	.atomic_get_property = mtk_plane_atomic_get_property,
 	.format_mod_supported = mtk_plane_format_mod_supported,
+	DRM_PANIC_PLANE_FUNCS,
 };
 
 static int mtk_plane_atomic_check(struct drm_plane *plane,
@@ -632,22 +634,30 @@ static int mtk_plane_get_scanout_buffer(struct drm_plane *plane,
 					struct drm_scanout_buffer *sb)
 {
 	struct drm_plane_state *state = plane->state;
+	struct drm_framebuffer *fb;
 	struct mtk_drm_gem_obj *gem;
 
-	if (!state || !state->fb || !state->fb->obj[0])
-		return -ENODEV;
-	if (state->fb->format->num_planes != 1)
-		return -ENODEV;
-	if (state->fb->obj[0]->import_attach)
-		return -ENODEV;	/* imported dma-buf: no kernel VA */
-	gem = to_mtk_gem_obj(state->fb->obj[0]);
-	if (!gem->kvaddr)
+	if (!state || !state->crtc || !state->visible || !state->fb)
 		return -ENODEV;
 
-	sb->format = state->fb->format;
-	sb->width = state->fb->width;
-	sb->height = state->fb->height;
-	sb->pitch[0] = state->fb->pitches[0];
+	/* Panic drawing needs a linear CPU mapping of the actual scanout. */
+	fb = state->fb;
+	if (fb->modifier != DRM_FORMAT_MOD_LINEAR || fb->format->num_planes != 1 ||
+	    fb->offsets[0] || !fb->obj[0] || fb->obj[0]->import_attach ||
+	    to_mtk_plane_state(state)->prop_val[PLANE_PROP_COMPRESS] ||
+	    to_mtk_plane_state(state)->mml_mode == MML_MODE_RACING)
+		return -ENODEV;
+
+	gem = to_mtk_gem_obj(fb->obj[0]);
+	if (!gem->kvaddr || gem->sec || !fb->format->cpp[0] ||
+	    (u64)fb->width * fb->format->cpp[0] > fb->pitches[0] ||
+	    (u64)fb->pitches[0] * fb->height > min(gem->size, gem->base.size))
+		return -ENODEV;
+
+	sb->format = fb->format;
+	sb->width = fb->width;
+	sb->height = fb->height;
+	sb->pitch[0] = fb->pitches[0];
 	iosys_map_set_vaddr(&sb->map[0], gem->kvaddr);
 	return 0;
 }

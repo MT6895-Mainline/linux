@@ -4103,8 +4103,6 @@ int mtk_crtc_fill_fb_para(struct mtk_drm_crtc *mtk_crtc)
 	if (_parse_tag_videolfb(&vramsize, &fb_base, &fps) < 0) {
 		DDPPR_ERR("Can't access buffer info from dts\n");
 	} else {
-		pr_err("XAGA-FBIOMMU: parse OK fb_base=%pa vram=0x%x fps=%d\n",
-			&fb_base, vramsize, fps);
 		fb_info->fb_pa = fb_base;
 		fb_info->width = ALIGN_TO_32(mtk_crtc->base.mode.hdisplay);
 		fb_info->height = ALIGN_TO_32(mtk_crtc->base.mode.vdisplay) * 3;
@@ -5787,11 +5785,6 @@ void mtk_crtc_config_default_path(struct mtk_drm_crtc *mtk_crtc)
 	cfg.bpc = mtk_crtc->bpc;
 	cfg.p_golden_setting_context = __get_golden_setting_context(mtk_crtc);
 
-	pr_err("XAGA-STAGE config_default_path: mode %dx%d vrefresh=%d bpc=%d is_dual_pipe=%d\n",
-	       cfg.w, cfg.h, cfg.vrefresh, cfg.bpc,
-	       mtk_crtc->is_dual_pipe ? 1 : 0);
-	xaga_dump_disp("before_path_config");
-
 #ifndef DRM_CMDQ_DISABLE
 	if (priv->data->mmsys_id == MMSYS_MT6983 ||
 		priv->data->mmsys_id == MMSYS_MT6879 ||
@@ -5853,9 +5846,6 @@ void mtk_crtc_config_default_path(struct mtk_drm_crtc *mtk_crtc)
 
 	cmdq_pkt_flush(cmdq_handle);
 	cmdq_pkt_destroy(cmdq_handle);
-
-	pr_err("XAGA-STAGE config_default_path DONE (cmdq flushed)\n");
-	xaga_dump_disp("after_path_config");
 }
 
 static void mtk_crtc_all_layer_off(struct mtk_drm_crtc *mtk_crtc,
@@ -6119,12 +6109,6 @@ void mtk_drm_crtc_enable(struct drm_crtc *crtc)
 	/*for dual pipe*/
 	mtk_crtc_prepare_dual_pipe(mtk_crtc);
 
-	pr_err("XAGA-STAGE crtc_enable: is_dual_pipe=%d ddp_mode=%d path_comp_nr=%d crtc_id=%d\n",
-	       mtk_crtc->is_dual_pipe ? 1 : 0, mtk_crtc->ddp_mode,
-	       mtk_crtc->ddp_ctx[mtk_crtc->ddp_mode].ddp_comp_nr[DDP_MAJOR],
-	       crtc_id);
-	xaga_dump_disp("crtc_enable_start");
-
 	/* attach the crtc to each componet */
 	mtk_crtc_attach_ddp_comp(crtc, mtk_crtc->ddp_mode, true);
 	output_comp = mtk_ddp_comp_request_output(mtk_crtc);
@@ -6220,9 +6204,6 @@ void mtk_drm_crtc_enable(struct drm_crtc *crtc)
 	/* 15. alloc sram if last is MML */
 	if (mtk_crtc->mml_cfg)
 		mtk_crtc_alloc_sram(mtk_crtc);
-
-	pr_err("XAGA-STAGE crtc_enable DONE (all 15 steps)\n");
-	xaga_dump_disp("crtc_enable_done");
 end:
 	CRTC_MMP_EVENT_END(crtc_id, enable,
 			mtk_crtc->enabled, 0);
@@ -6274,7 +6255,6 @@ unsigned int mtk_drm_dump_wk_lock(
 void mtk_drm_crtc_atomic_resume(struct drm_crtc *crtc,
 				struct drm_atomic_commit *atomic_state)
 {
-	struct drm_crtc_state *old_crtc_state = drm_atomic_get_new_crtc_state(atomic_state, crtc);
 	struct mtk_drm_crtc *mtk_crtc = to_mtk_crtc(crtc);
 	int index = drm_crtc_index(crtc);
 	struct mtk_drm_private *priv = crtc->dev->dev_private;
@@ -6647,9 +6627,6 @@ void mtk_crtc_first_enable_ddp_config(struct mtk_drm_crtc *mtk_crtc)
 	mtk_crtc->boot_layer_pending = !drm_crtc_index(crtc) &&
 		of_machine_is_compatible("xiaomi,rubens");
 
-	pr_err("XAGA-STAGE first_enable_ddp_config DONE (first_cfg flushed)\n");
-	xaga_dump_disp("after_first_config");
-
 	if (mtk_crtc_is_frame_trigger_mode(&mtk_crtc->base))
 		mtk_crtc_set_dirty(mtk_crtc);
 }
@@ -6692,8 +6669,6 @@ void mtk_drm_crtc_first_enable(struct drm_crtc *crtc)
 
 	/* 3. Regsister configuration */
 	mtk_crtc_first_enable_ddp_config(mtk_crtc);
-
-	pr_err("XAGA-STAGE crtc_first_enable: after first_enable_ddp_config\n");
 
 	if (disp_helper_get_stage() == DISP_HELPER_STAGE_NORMAL) {
 		/* 4. power on mtcmos */
@@ -9592,7 +9567,7 @@ void mtk_gce_backup_slot_backup(struct mtk_drm_crtc *mtk_crtc)
 	size_t size;
 	struct dummy_mapping *table;
 	unsigned int mmsys_id = 0, reg_val;
-	unsigned int *dummy_backup;
+	unsigned int *dummy_backup = NULL;
 	int i;
 
 	mmsys_id = mtk_get_mmsys_id(crtc);
