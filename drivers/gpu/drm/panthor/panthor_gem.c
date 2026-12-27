@@ -1377,8 +1377,16 @@ static bool can_swap(void)
 	return get_nr_swap_pages() > 0;
 }
 
-static bool can_block(struct shrink_control *sc)
+static bool can_reclaim_gpu_mapped(struct panthor_device *ptdev, struct shrink_control *sc)
 {
+	/*
+	 * On MT6895, evicting GPU mappings in the allocating thread can
+	 * stall rendering on repeated GPU faults. Leave these to kswapd.
+	 * Direct reclaim can still scan the unused and CPU-mapped lists.
+	 */
+	if (ptdev->pm.gpueb && !current_is_kswapd())
+		return false;
+
 	/* If direct reclaim is allowed, we can always block.
 	 * If kswapd reclaim is allowed, we can block, but only if we're called
 	 * by the kswapd thread.
@@ -1407,7 +1415,7 @@ panthor_gem_shrinker_count(struct shrinker *shrinker, struct shrink_control *sc)
 	count = ptdev->reclaim.unused.count;
 	count += ptdev->reclaim.mmapped.count;
 
-	if (can_block(sc))
+	if (can_reclaim_gpu_mapped(ptdev, sc))
 		count += ptdev->reclaim.gpu_mapped_count;
 
 	return count ? count : SHRINK_EMPTY;
@@ -1532,7 +1540,7 @@ panthor_gem_shrinker_scan(struct shrinker *shrinker, struct shrink_control *sc)
 	if (freed >= sc->nr_to_scan)
 		goto out;
 
-	if (!can_block(sc))
+	if (!can_reclaim_gpu_mapped(ptdev, sc))
 		goto out;
 
 	freed += panthor_mmu_reclaim_priv_bos(ptdev, sc->nr_to_scan - freed,
@@ -1566,23 +1574,10 @@ out:
 	return SHRINK_STOP;
 }
 
-/* XAGA: allow disabling the GEM shrinker. Some memory-heavy Vulkan
- * workloads (Unity, 3dmark) trigger reclaim storms: the shrinker evicts
- * GPU-mapped BOs inline in the allocating thread and the GPU then faults
- * on the evicted buffers, stalling the whole system in bursts.
- */
-static bool panthor_disable_shrinker = true;
-
 int panthor_gem_shrinker_init(struct panthor_device *ptdev)
 {
 	struct shrinker *shrinker;
 
-	/* The LRU lists are used by the BO lifetime code regardless of
-	 * whether the shrinker is registered, so they must always be
-	 * initialized. Only the shrinker registration is skipped when the
-	 * param is set (XAGA: reclaim storms under memory pressure stall
-	 * the whole system in sync with the lag).
-	 */
 	INIT_LIST_HEAD(&ptdev->reclaim.vms);
 	drm_gem_lru_init(&ptdev->reclaim.unused);
 	drm_gem_lru_init(&ptdev->reclaim.mmapped);
@@ -1593,9 +1588,6 @@ int panthor_gem_shrinker_init(struct panthor_device *ptdev)
 	fs_reclaim_acquire(GFP_KERNEL);
 	might_lock(&ptdev->base.gem_lru_mutex);
 	fs_reclaim_release(GFP_KERNEL);
-
-	if (panthor_disable_shrinker)
-		return 0;
 
 	shrinker = shrinker_alloc(0, "drm-panthor-gem");
 	if (!shrinker)
