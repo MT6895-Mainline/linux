@@ -59,7 +59,8 @@ static void mtk_sync_timeline_free(struct kref *kref)
 
 	mtk_sync_timeline_debug_remove(obj);
 
-	kfree(obj);
+	/* Fence readers may still be using the timeline name and lock. */
+	kfree_rcu(obj, rcu);
 }
 
 static void mtk_sync_timeline_get(struct sync_timeline *obj)
@@ -184,28 +185,6 @@ static bool mtk_sync_timeline_fence_enable_signaling(struct dma_fence *fence)
 	return true;
 }
 
-static void mtk_sync_timeline_fence_value_str(
-					      struct dma_fence *fence,
-					      char *str,
-					      int size)
-{
-	int r;
-
-	r = snprintf(str, size, "%lld", fence->seqno);
-	if (r < 0) {
-		/* Handle snprintf() error */
-		pr_debug("snprintf error\n");
-	}
-}
-
-static void mtk_sync_timeline_fence_timeline_value_str(struct dma_fence *fence,
-						       char *str, int size)
-{
-	struct sync_timeline *parent = dma_fence_parent(fence);
-
-	snprintf(str, size, "%d", parent->value);
-}
-
 static struct dma_fence_ops mtk_sync_timeline_fence_ops = {
 	.get_driver_name = mtk_sync_timeline_fence_get_driver_name,
 	.get_timeline_name = mtk_sync_timeline_fence_get_timeline_name,
@@ -227,6 +206,7 @@ static struct dma_fence_ops mtk_sync_timeline_fence_ops = {
 static void mtk_sync_timeline_signal(struct sync_timeline *obj,
 				     unsigned int inc, ktime_t time)
 {
+	LIST_HEAD(signalled);
 	struct sync_pt *pt, *next;
 
 	spin_lock_irq(&obj->lock);
@@ -237,17 +217,16 @@ static void mtk_sync_timeline_signal(struct sync_timeline *obj,
 		if (!mtk_sync_timeline_fence_signaled(&pt->base))
 			break;
 
-		list_del_init(&pt->link);
+		/*
+		 * A callback may drop the last reference and the release
+		 * path takes obj->lock. Pin live points until we unlock.
+		 */
+		if (!dma_fence_get_rcu(&pt->base))
+			continue;
+
+		list_move_tail(&pt->link, &signalled);
 		rb_erase(&pt->node, &obj->pt_tree);
 
-		/*
-		 * A signal callback may release the last reference to this
-		 * fence, causing it to be freed. That operation has to be
-		 * last to avoid a use after free inside this loop, and must
-		 * be after we remove the fence from the timeline in order to
-		 * prevent deadlocking on timeline->lock inside
-		 * timeline_fence_release().
-		 */
 		if (0 != time)
 			dma_fence_signal_timestamp_locked(&pt->base, time);
 		else
@@ -255,6 +234,11 @@ static void mtk_sync_timeline_signal(struct sync_timeline *obj,
 	}
 
 	spin_unlock_irq(&obj->lock);
+
+	list_for_each_entry_safe(pt, next, &signalled, link) {
+		list_del_init(&pt->link);
+		dma_fence_put(&pt->base);
+	}
 }
 
 /**

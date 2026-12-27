@@ -19,6 +19,7 @@
 
 #include <linux/version.h>
 #include <linux/dma-fence.h>
+#include <linux/rcupdate.h>
 
 /**
  * struct sync_timeline - sync object
@@ -28,6 +29,7 @@
  * @pt_tree:		rbtree of active (unsignaled/errored) sync_pts
  * @pt_list:		list of active (unsignaled/errored) sync_pts
  * @sync_timeline_list:	membership in global sync_timeline_list
+ * @rcu:		defers freeing the timeline until fence readers finish
  */
 struct sync_timeline {
 	struct kref		kref;
@@ -42,6 +44,7 @@ struct sync_timeline {
 	spinlock_t		lock;
 
 	struct list_head	sync_timeline_list;
+	struct rcu_head		rcu;
 };
 
 /**

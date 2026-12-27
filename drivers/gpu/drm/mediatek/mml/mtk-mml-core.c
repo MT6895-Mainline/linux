@@ -1178,9 +1178,17 @@ static void wait_dma_fence(const char *name, struct dma_fence *fence, u32 jobid)
 		mmp_data2_fence(fence->context, fence->seqno));
 	ret = dma_fence_wait_timeout(fence, false, msecs_to_jiffies(200));
 	if (ret <= 0) {
-		mml_err("wait fence %s %s-%s%llu-%llu fail %p ret %ld",
-			name, fence->ops->get_driver_name(fence),
-			fence->ops->get_timeline_name(fence),
+		const char __rcu *driver, *timeline;
+		char names[80];
+
+		rcu_read_lock();
+		driver = dma_fence_driver_name(fence);
+		timeline = dma_fence_timeline_name(fence);
+		snprintf(names, sizeof(names), "%s-%s",
+			 rcu_dereference(driver), rcu_dereference(timeline));
+		rcu_read_unlock();
+
+		mml_err("wait fence %s %s%llu-%llu fail %p ret %ld", name, names,
 			fence->context, fence->seqno, fence, ret);
 		mml_mmp(fence_timeout, MMPROFILE_FLAG_PULSE, jobid,
 			mmp_data2_fence(fence->context, fence->seqno));
