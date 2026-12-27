@@ -358,9 +358,11 @@ int mtk_mbox_set_base_reg(struct mtk_mbox_device *mbdev, unsigned int mbox,
 	if (mbox >= mbdev->count)
 		return MBOX_PARA_ERR;
 
-	minfo = &(mbdev->info_table[mbox]);
-	writel(addr, minfo->init_base_reg);
+	minfo = &mbdev->info_table[mbox];
+	if (IS_ERR_OR_NULL(minfo->init_base_reg))
+		return MBOX_CONFIG_ERR;
 
+	writel(addr, minfo->init_base_reg);
 
 	return MBOX_DONE;
 }
@@ -736,17 +738,18 @@ int mtk_mbox_probe(struct platform_device *pdev, struct mtk_mbox_device *mbdev,
 		res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
 		minfo->base = devm_ioremap_resource(dev, res);
 
-		if (IS_ERR((void const *) minfo->base))
-			pr_err("MBOX %d can't remap base\n", mbox);
+		if (IS_ERR(minfo->base))
+			goto mtk_mbox_probe_fail;
 
 		minfo->slot = (unsigned int)resource_size(res)/MBOX_SLOT_SIZE;
 
-		/*init reg*/
-		snprintf(name, sizeof(name), "mbox%d_init", mbox);
+		/* GPUEB has no mailbox initialization register. */
+		snprintf(name, sizeof(name), "mbox%u_init", mbox);
 		res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
-		minfo->init_base_reg = devm_ioremap_resource(dev, res);
-		if (IS_ERR((void const *) minfo->init_base_reg))
-			pr_err("MBOX %d can't find init reg\n", mbox);
+		minfo->init_base_reg = res ? devm_ioremap_resource(dev, res) : NULL;
+		if (IS_ERR(minfo->init_base_reg))
+			goto mtk_mbox_probe_fail;
+
 		/*set irq reg*/
 		snprintf(name, sizeof(name), "mbox%d_set", mbox);
 		res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
@@ -763,22 +766,19 @@ int mtk_mbox_probe(struct platform_device *pdev, struct mtk_mbox_device *mbdev,
 			pr_err("MBOX %d can't find clr reg\n", mbox);
 			goto mtk_mbox_probe_fail;
 		}
-		/*send status reg*/
-		snprintf(name, sizeof(name), "mbox%d_send", mbox);
+
+		/* SCP reads status from SET/CLR when there are no separate registers. */
+		snprintf(name, sizeof(name), "mbox%u_send", mbox);
 		res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
-		minfo->send_status_reg = devm_ioremap_resource(dev, res);
-		if (IS_ERR((void const *) minfo->send_status_reg)) {
-			pr_notice("MBOX %d can't find send status reg\n", mbox);
-			minfo->send_status_reg = NULL;
-		}
-		/*recv status reg*/
-		snprintf(name, sizeof(name), "mbox%d_recv", mbox);
+		minfo->send_status_reg = res ? devm_ioremap_resource(dev, res) : NULL;
+		if (IS_ERR(minfo->send_status_reg))
+			goto mtk_mbox_probe_fail;
+
+		snprintf(name, sizeof(name), "mbox%u_recv", mbox);
 		res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
-		minfo->recv_status_reg = devm_ioremap_resource(dev, res);
-		if (IS_ERR((void const *) minfo->recv_status_reg)) {
-			pr_notice("MBOX %d can't find recv status reg\n", mbox);
-			minfo->recv_status_reg = NULL;
-		}
+		minfo->recv_status_reg = res ? devm_ioremap_resource(dev, res) : NULL;
+		if (IS_ERR(minfo->recv_status_reg))
+			goto mtk_mbox_probe_fail;
 
 		snprintf(name, sizeof(name), "mbox%d", mbox);
 		minfo->irq_num = platform_get_irq_byname(pdev, name);
