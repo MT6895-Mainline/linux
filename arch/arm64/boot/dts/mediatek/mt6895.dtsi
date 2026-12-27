@@ -1448,9 +1448,7 @@
 		/*
 		 * i2c5 (I2C wrap C). Hosts the MT6375 PMIC (charger, fuel gauge,
 		 * TCPC, ADC), the rt5133 LDOs, rt6160 buck and the LN8000
-		 * fast-charge pump. Stock compatible is "mediatek,mt6983-i2c";
-		 * mt6895-i2c is the mainline port of that gen (slave_addr_ver=1
-		 * -> SLAVE_ADDR1, fifo_size=16 -> FIFO for small transfers).
+		 * fast-charge pump. The stock DT uses "mediatek,mt6983-i2c".
 		 */
 		i2c5: i2c@11280000 {
 			compatible = "mediatek,mt6895-i2c";
