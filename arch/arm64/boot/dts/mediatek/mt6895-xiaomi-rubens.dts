@@ -45,6 +45,10 @@
 	model = "Xiaomi Redmi K50";
 	compatible = "xiaomi,rubens", "mediatek,mt6895";
 
+	sound {
+		mediatek,hostless-speech;
+	};
+
 	/* VIO28 supplies the IR LED and is always on. */
 	irled {
 		compatible = "pwm-ir-tx";

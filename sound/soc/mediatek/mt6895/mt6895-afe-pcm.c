@@ -3368,6 +3368,32 @@ skip_regmap:
 	return 0;
 }
 
+/* Hostless speech starts DPCM routes. No samples pass through an AP
+ * memory interface, so its DAI id must never index afe->memif[].
+ */
+static bool mt6895_is_speech(struct snd_soc_pcm_runtime *rtd)
+{
+	return snd_soc_rtd_to_cpu(rtd, 0)->id == MT6895_DAI_HOSTLESS_SPEECH;
+}
+
+static int mt6895_pcm_new(struct snd_soc_component *component,
+			  struct snd_soc_pcm_runtime *rtd)
+{
+	if (mt6895_is_speech(rtd))
+		return 0;
+
+	return mtk_sp_pcm_new(component, rtd);
+}
+
+static snd_pcm_uframes_t mt6895_pcm_pointer(struct snd_soc_component *component,
+					    struct snd_pcm_substream *substream)
+{
+	if (mt6895_is_speech(snd_soc_substream_to_rtd(substream)))
+		return 0;
+
+	return mtk_afe_pcm_pointer(component, substream);
+}
+
 static int mt6895_afe_pcm_copy(struct snd_pcm_substream *substream,
 			       int channel, unsigned long hwoff,
 			       struct iov_iter *iter, unsigned long bytes,
@@ -3379,6 +3405,8 @@ static int mt6895_afe_pcm_copy(struct snd_pcm_substream *substream,
 	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
 	int ret = 0;
 
+	if (mt6895_is_speech(rtd))
+		return -ENXIO;
 	mt6895_set_audio_int_bus_parent(afe, CLK_TOP_MAINPLL_D4_D4);
 
 	ret = sp_copy(substream, channel, hwoff, iter, bytes);
@@ -3631,6 +3659,9 @@ static int mt6895_afe_pcm_mmap(struct snd_soc_component *component,
 			       struct snd_pcm_substream *substream,
 			       struct vm_area_struct *vma)
 {
+	if (mt6895_is_speech(snd_soc_substream_to_rtd(substream)))
+		return -ENXIO;
+
 	vm_flags_set(vma, VM_DONTEXPAND | VM_DONTDUMP);
 	vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
 	return remap_pfn_range(vma, vma->vm_start,
@@ -3642,10 +3673,10 @@ static int mt6895_afe_pcm_mmap(struct snd_soc_component *component,
 static const struct snd_soc_component_driver mt6895_afe_component = {
 	.name = AFE_PCM_NAME,
 	.probe = mt6895_afe_component_probe,
-	.pcm_new = mtk_sp_pcm_new,
+	.pcm_new = mt6895_pcm_new,
 	.pcm_free = mtk_afe_pcm_free,
 	.open = mtk_afe_pcm_open,
-	.pointer = mtk_afe_pcm_pointer,
+	.pointer = mt6895_pcm_pointer,
 	.copy = mtk_afe_pcm_copy,
 	.mmap = mt6895_afe_pcm_mmap,
 };

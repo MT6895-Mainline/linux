@@ -169,6 +169,8 @@ static int mtk_dai_hostless_startup(struct snd_pcm_substream *substream,
 	int ret;
 
 	snd_soc_set_runtime_hwparams(substream, &mt6895_hostless_hardware);
+	if (dai->id == MT6895_DAI_HOSTLESS_SPEECH)
+		runtime->hw.info &= ~(SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_MMAP_VALID);
 
 	ret = snd_pcm_hw_constraint_integer(runtime,
 					    SNDRV_PCM_HW_PARAM_PERIODS);

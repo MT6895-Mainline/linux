@@ -891,6 +891,15 @@ static struct snd_soc_dai_link mt6895_mt6368_dai_links[] = {
 		.playback_only = 1,
 		SND_SOC_DAILINK_REG(playback2),
 	},
+	{
+		.name = "Hostless_Speech",
+		.stream_name = "Hostless_Speech",
+		.trigger = {SND_SOC_DPCM_TRIGGER_PRE,
+			    SND_SOC_DPCM_TRIGGER_PRE},
+		.dynamic = 1,
+		.ignore_suspend = 1,
+		SND_SOC_DAILINK_REG(hostless_speech),
+	},
 	/*
 	 * Mainline: remaining FE PCMs are Android-HAL internal paths without
 	 * backend wiring for generic use; exposing them makes PipeWire's Pro
@@ -1087,15 +1096,6 @@ static struct snd_soc_dai_link mt6895_mt6368_dai_links[] = {
 		.dynamic = 1,
 		.ignore_suspend = 1,
 		SND_SOC_DAILINK_REG(hostless_fm),
-	},
-	{
-		.name = "Hostless_Speech",
-		.stream_name = "Hostless_Speech",
-		.trigger = {SND_SOC_DPCM_TRIGGER_PRE,
-			    SND_SOC_DPCM_TRIGGER_PRE},
-		.dynamic = 1,
-		.ignore_suspend = 1,
-		SND_SOC_DAILINK_REG(hostless_speech),
 	},
 	{
 		.name = "Hostless_Sph_Echo_Ref",
@@ -1540,6 +1540,9 @@ static int mt6895_mt6368_dev_probe(struct platform_device *pdev)
     }
 
 	for_each_card_prelinks(card, i, dai_link) {
+		if (!strcmp(dai_link->name, "Hostless_Speech"))
+			dai_link->ignore = !device_property_read_bool(&pdev->dev,
+								      "mediatek,hostless-speech");
 		if (!dai_link->platforms->name)
 			dai_link->platforms->of_node = platform_node;
 
