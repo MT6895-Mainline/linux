@@ -399,8 +399,6 @@ static int mtk_iommu_sec_bk_init_by_atf(u32 type, u32 id)
 		return SMC_IOMMU_FAIL;
 	}
 
-	pr_info("XAGA-IOMMU-SEC: bk_init type=%u id=%u cmd=0x%lx ret=0\n",
-		type, id, cmd);
 	return SMC_IOMMU_SUCCESS;
 }
 
@@ -423,8 +421,6 @@ static int mtk_iommu_sec_bk_irq_en_by_atf(u32 type, u32 id, unsigned long en)
 		return SMC_IOMMU_FAIL;
 	}
 
-	pr_info("XAGA-IOMMU-SEC: bk_irq_en type=%u id=%u en=%lu cmd=0x%lx ret=0\n",
-		type, id, en, cmd);
 	return SMC_IOMMU_SUCCESS;
 }
 
@@ -1666,15 +1662,8 @@ static void mtk_iommu_config(struct mtk_iommu_data *data, struct device *dev,
 	int i;
 
 	if (data->plat_data->iommu_type != MM_IOMMU ||
-	    MTK_IOMMU_HAS_FLAG(data->plat_data, SKIP_CFG_PORT)) {
-		pr_info("XAGA-DOWN IOMMU config dev=%s enable=%d SKIP_CFG_PORT=%d type=%d ids[0]=0x%x larb=%d port=%d dom=%d\n",
-			dev_name(dev), enable,
-			MTK_IOMMU_HAS_FLAG(data->plat_data, SKIP_CFG_PORT),
-			data->plat_data->iommu_type, fwspec->ids[0],
-			MTK_M4U_TO_LARB(fwspec->ids[0]),
-			MTK_M4U_TO_PORT(fwspec->ids[0]), domid);
+	    MTK_IOMMU_HAS_FLAG(data->plat_data, SKIP_CFG_PORT))
 		return;
-	}
 
 	for (i = 0; i < fwspec->num_ids; ++i) {
 		larbid = MTK_M4U_TO_LARB(fwspec->ids[i]);
@@ -1684,13 +1673,6 @@ static void mtk_iommu_config(struct mtk_iommu_data *data, struct device *dev,
 
 		region = data->plat_data->iova_region + domid;
 		larb_mmu->bank[portid] = upper_32_bits(region->iova_base);
-
-		pr_info("XAGA-IOMMU: config %s iommu_dev:%s user_dev:%s larb:%d port:%d dom:%d bank:%d mmu:0x%x->0x%x\n",
-			enable ? "enable" : "disable", dev_name(data->dev), dev_name(dev),
-			larbid, portid, domid, larb_mmu->bank[portid],
-			larb_mmu->mmu,
-			enable ? (larb_mmu->mmu | MTK_SMI_MMU_EN(portid)) :
-				 (larb_mmu->mmu & ~MTK_SMI_MMU_EN(portid)));
 
 		dev_dbg(dev, "%s iommu for larb(%s) port %d dom %d bank %d.\n",
 			enable ? "enable" : "disable", dev_name(larb_mmu->dev),
@@ -1871,12 +1853,6 @@ static int mtk_iommu_attach_device(struct iommu_domain *domain,
 	if (domid < 0)
 		return domid;
 
-
-	pr_info("XAGA-DOWN IOMMU attach dev=%s iommu_id=%d type=%d tab=%d domid=%d ids[0]=0x%x larb=%d port=%d dma_range=%px\n",
-		dev_name(dev), data->plat_data->iommu_id, data->plat_data->iommu_type,
-		tab_id, domid, fwspec->ids[0], MTK_M4U_TO_LARB(fwspec->ids[0]),
-		MTK_M4U_TO_PORT(fwspec->ids[0]), dev->dma_range_map);
-
 	mutex_lock(&init_mutexs[tab_id]);
 
 	if (!dom->data) {
@@ -1925,11 +1901,6 @@ static int mtk_iommu_attach_device(struct iommu_domain *domain,
 		}
 		writel(dom->cfg.arm_v7s_cfg.ttbr & MMU_PT_ADDR_MASK,
 		       data->base + REG_MMU_PT_BASE_ADDR);
-		pr_info("XAGA-IOMMU: %s, iommu_dev:%s(%d,%d), user_dev:%s, pgtable:0x%lx -- 0x%x -- 0x%x, tab_id:%d\n",
-			__func__, dev_name(data->dev), data->plat_data->iommu_type,
-			data->plat_data->iommu_id, dev_name(dev), (unsigned long)dom->cfg.arm_v7s_cfg.ttbr,
-			dom->cfg.arm_v7s_cfg.ttbr, readl_relaxed(data->base + REG_MMU_PT_BASE_ADDR),
-			dom->tab_id);
 
 #if 1
 		if (MTK_IOMMU_HAS_FLAG(data->plat_data, IOMMU_MAU_EN))
@@ -2246,10 +2217,6 @@ static int mtk_iommu_hw_init(const struct mtk_iommu_data *data)
 	u32 regval;
 	int i;
 
-	pr_info("XAGA-IOMMU: hw_init iommu_dev:%s type:%d id:%d base:0x%px\n",
-		dev_name(data->dev), data->plat_data->iommu_type,
-		data->plat_data->iommu_id, data->base);
-
 	if (data->plat_data->m4u_plat == M4U_MT8173) {
 		regval = F_MMU_PREFETCH_RT_REPLACE_MOD |
 			 F_MMU_TF_PROT_TO_PROGRAM_ADDR_MT8173;
@@ -2335,21 +2302,8 @@ static int mtk_iommu_hw_init(const struct mtk_iommu_data *data)
 			dev_err(dev, "Failed @ IRQ-%d Request\n", irq);
 			return -ENODEV;
 		}
-		pr_info("%s, register irq done %d\n", __func__, irq);
+		pr_debug("%s, register irq done %d\n", __func__, irq);
 	}
-
-	pr_info("%s done, (%d,%d), dump reg: 0x48:0x%x, 0x50:0x%x, 0x54:0x%x, 0xa0:0x%x, 0x110:0x%x, 0x114:0x%x, 0x120:0x%x, 0x124:0x%x\n",
-		__func__,
-		data->plat_data->iommu_type,
-		data->plat_data->iommu_id,
-		readl_relaxed(data->base + REG_MMU_MISC_CTRL),
-		readl_relaxed(data->base + REG_MMU_DCM_DIS),
-		readl_relaxed(data->base + REG_MMU_WR_LEN_CTRL),
-		readl_relaxed(data->base + REG_MMU_TBW_ID),
-		readl_relaxed(data->base + REG_MMU_CTRL_REG),
-		readl_relaxed(data->base + REG_MMU_IVRP_PADDR),
-		readl_relaxed(data->base + REG_MMU_INT_CONTROL0),
-		readl_relaxed(data->base + REG_MMU_INT_MAIN_CONTROL));
 
 	return 0;
 }

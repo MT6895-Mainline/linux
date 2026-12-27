@@ -803,11 +803,6 @@ static int mtk_iommu_attach_device(struct iommu_domain *domain,
 		return region_id;
 
 	bankid = mtk_iommu_get_bank_id(dev, data->plat_data);
-	pr_info("XAGA-MAIN-IOMMU attach dev=%s iommu_dev=%s region=%d bank=%d ids[0]=0x%x larb=%d port=%d\n",
-		dev_name(dev), dev_name(data->dev), region_id, bankid,
-		dev_iommu_fwspec_get(dev)->ids[0],
-		MTK_M4U_TO_LARB(dev_iommu_fwspec_get(dev)->ids[0]),
-		MTK_M4U_TO_PORT(dev_iommu_fwspec_get(dev)->ids[0]));
 	mutex_lock(&dom->mutex);
 	if (!dom->bank) {
 		/* Data is in the frstdata in sharing pgtable case. */
@@ -830,7 +825,6 @@ static int mtk_iommu_attach_device(struct iommu_domain *domain,
 	if (!bank->m4u_dom) { /* Initialize the M4U HW for each a BANK */
 		int bi;
 
-		dev_err(m4udev, "XAGA-IOMMU: init bank %d for %s\n", bankid, dev_name(dev));
 		ret = pm_runtime_resume_and_get(m4udev);
 		if (ret < 0) {
 			dev_err(m4udev, "pm get fail(%d) in attach.\n", ret);
@@ -851,8 +845,6 @@ static int mtk_iommu_attach_device(struct iommu_domain *domain,
 			data->bank[bi].m4u_dom = dom;
 			writel(dom->cfg.arm_v7s_cfg.ttbr,
 			       data->bank[bi].base + REG_MMU_PT_BASE_ADDR);
-			dev_err(m4udev, "XAGA-IOMMU: bank %d ttbr=0x%llx\n", bi,
-				(unsigned long long)dom->cfg.arm_v7s_cfg.ttbr);
 		}
 		mtk_iommu_tlb_flush_all(data);
 
@@ -902,10 +894,6 @@ static int mtk_iommu_map(struct iommu_domain *domain, unsigned long iova,
 			 int prot, gfp_t gfp, size_t *mapped)
 {
 	struct mtk_iommu_domain *dom = to_mtk_domain(domain);
-
-	pr_info("XAGA-MAIN-IOMMU map iova=0x%lx pa=0x%llx size=0x%zx count=0x%zx dom=%p bank=%d\n",
-		iova, (unsigned long long)paddr, pgsize, pgcount, domain,
-		dom->bank ? dom->bank->id : -1);
 
 	/* The "4GB mode" M4U physically can not use the lower remap of Dram. */
 	if (dom->bank->parent_data->enable_4GB)
@@ -1271,18 +1259,6 @@ static int mtk_iommu_hw_init(const struct mtk_iommu_data *data, unsigned int ban
 		return -ENODEV;
 	}
 
-	dev_err(data->dev,
-		"XAGA-IOMMU: hw_init done type:%d id:%d dump: 0x48:%x 0x50:%x 0x54:%x 0xa0:%x 0x110:%x 0x114:%x 0x120:%x 0x124:%x\n",
-		data->plat_data->m4u_plat, 0,
-		readl_relaxed(bank0->base + 0x48),
-		readl_relaxed(bank0->base + 0x50),
-		readl_relaxed(bank0->base + 0x54),
-		readl_relaxed(bank0->base + 0xa0),
-		readl_relaxed(bank0->base + 0x110),
-		readl_relaxed(bank0->base + 0x114),
-		readl_relaxed(bank0->base + 0x120),
-		readl_relaxed(bank0->base + 0x124));
-
 	return 0;
 }
 
@@ -1300,7 +1276,6 @@ static int mtk_iommu_mm_dts_parse(struct device *dev, struct component_match **m
 	int i, larb_nr, ret;
 
 	larb_nr = of_count_phandle_with_args(dev->of_node, "mediatek,larbs", NULL);
-	dev_err(dev, "XAGA-IOMMU: %s larb_nr=%d\n", __func__, larb_nr);
 	if (larb_nr < 0)
 		return larb_nr;
 	if (larb_nr == 0 || larb_nr > MTK_LARB_NR_MAX) {
@@ -1347,7 +1322,7 @@ static int mtk_iommu_mm_dts_parse(struct device *dev, struct component_match **m
 		data->larb_imu[id].dev = &plarbdev->dev;
 
 		if (!plarbdev->dev.driver) {
-			dev_err(dev, "XAGA-IOMMU: larb%d driver not ready\n", id);
+			dev_dbg(dev, "larb%d driver not ready\n", id);
 			ret = -EPROBE_DEFER;
 			goto err_larbdev_put;
 		}
@@ -1540,7 +1515,6 @@ static int mtk_iommu_probe(struct platform_device *pdev)
 			dev_err_probe(dev, ret, "mm dts parse fail\n");
 			goto out_runtime_disable;
 		}
-		dev_err(dev, "XAGA-IOMMU: dts_parse ok\n");
 	} else if (MTK_IOMMU_IS_TYPE(data->plat_data, MTK_IOMMU_TYPE_INFRA) &&
 		   !MTK_IOMMU_HAS_FLAG(data->plat_data, CFG_IFA_MASTER_IN_ATF)) {
 		p = data->plat_data->pericfg_comp_str;
@@ -1563,7 +1537,6 @@ static int mtk_iommu_probe(struct platform_device *pdev)
 		data->hw_list = &data->hw_list_head;
 	}
 
-	dev_err(dev, "XAGA-IOMMU: before sysfs_add\n");
 	ret = iommu_device_sysfs_add(&data->iommu, dev, NULL,
 				     "mtk-iommu.%pa", &ioaddr);
 	if (ret) {
@@ -1571,7 +1544,6 @@ static int mtk_iommu_probe(struct platform_device *pdev)
 		goto out_list_del;
 	}
 
-	dev_err(dev, "XAGA-IOMMU: before register\n");
 	ret = iommu_device_register(&data->iommu, &mtk_iommu_ops, dev);
 	if (ret) {
 		dev_err(dev, "XAGA-IOMMU: register failed %d\n", ret);
@@ -1579,7 +1551,6 @@ static int mtk_iommu_probe(struct platform_device *pdev)
 	}
 
 	if (MTK_IOMMU_IS_TYPE(data->plat_data, MTK_IOMMU_TYPE_MM)) {
-		dev_err(dev, "XAGA-IOMMU: before component_master_add\n");
 		ret = component_master_add_with_match(dev, &mtk_iommu_com_ops, match);
 		if (ret) {
 			dev_err(dev, "XAGA-IOMMU: component_master_add failed %d\n", ret);
