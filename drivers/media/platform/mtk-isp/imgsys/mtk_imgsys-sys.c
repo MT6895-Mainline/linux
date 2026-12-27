@@ -2474,7 +2474,7 @@ int mtk_imgsys_hw_streamoff(struct mtk_imgsys_pipe *pipe)
 	struct mtk_imgsys_dev *imgsys_dev = pipe->imgsys_dev;
 	xaga_pool_check_canary("streamoff");
 
-	pr_info("XAGA-HB imgsys hw_streamoff enter\n");
+	pr_debug("XAGA-HB imgsys hw_streamoff enter\n");
 	struct mtk_imgsys_dma_buf_iova_get_info *iova_info, *tmp;
 	int ret;
 
@@ -2564,9 +2564,9 @@ static void iova_worker(struct work_struct *work)
 	 * buffer state on entry, so it is clear whether the worker is running for
 	 * a request whose hw_enqueue() has not provided a buffer yet.
 	 */
-	pr_info("XAGA-IOVA enter: req=%p working_buf=%p frameparam=0x%llx\n",
-		req, req->working_buf,
-		(unsigned long long)(req->working_buf ?
+	pr_debug("XAGA-IOVA enter: req=%p working_buf=%p frameparam=0x%llx\n",
+		 req, req->working_buf,
+		 (unsigned long long)(req->working_buf ?
 			req->working_buf->frameparam.vaddr : ~0ULL));
 
 	IMGSYS_SYSTRACE_BEGIN("ReqFd:%d\n", req->tstate.req_fd);
@@ -2628,10 +2628,10 @@ void mtk_imgsys_hw_enqueue(struct mtk_imgsys_dev *imgsys_dev,
 	 * allocated pool buffer actually carries, and under which mode, so we
 	 * can tell "pool never backed it" from "wrong object used".
 	 */
-	pr_info("XAGA-ENQ %s: single=%d req=%p buf=%p buffer.vaddr=0x%llx frameparam.vaddr=0x%llx\n",
-		__func__, is_singledev_mode(req), req, buf,
-		(unsigned long long)buf->buffer.vaddr,
-		(unsigned long long)buf->frameparam.vaddr);
+	pr_debug("XAGA-ENQ %s: single=%d req=%p buf=%p buffer.vaddr=0x%llx frameparam.vaddr=0x%llx\n",
+		 __func__, is_singledev_mode(req), req, buf,
+		 (unsigned long long)buf->buffer.vaddr,
+		 (unsigned long long)buf->frameparam.vaddr);
 	{ static unsigned int xaga_ck; if ((xaga_ck++ % 100) == 0) xaga_pool_check_canary("enqueue"); }
 
 	if (is_singledev_mode(req))

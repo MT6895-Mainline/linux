@@ -48,11 +48,8 @@ EXPORT_SYMBOL_GPL(ccd_ipi_unregister);
 static int ccd_queue_message(struct mtk_ccd_rpmsg_endpoint *mept, const void *buf,
 			     unsigned int len, const struct ccd_session_files *files)
 {
-	struct mtk_rpmsg_rproc_subdev *mtk_subdev = mept->mtk_subdev;
-	struct mtk_ccd *ccd = platform_get_drvdata(mtk_subdev->pdev);
 	struct mtk_ccd_params *ccd_params = kzalloc(sizeof(*ccd_params),
 						    GFP_KERNEL);
-	int ret = 0;
 
 	if (!ccd_params)
 		return -ENOMEM;
@@ -87,29 +84,7 @@ static int ccd_queue_message(struct mtk_ccd_rpmsg_endpoint *mept, const void *bu
 	if (atomic_read(&mept->worker_read_rdy))
 		wake_up(&mept->worker_readwq);
 
-	{
-		/* struct mtkcam_ipi_event: 1-byte session_id, u32 frame_no,
-		 * u8 cmd_id, then the union (all __packed) - so cmd_id is at
-		 * byte 5.  CAM_CMD_CREATE_SESSION/0, CONFIG/1, FRAME/2,
-		 * DESTROY_SESSION/3, ACK/4. */
-		const u8 *ev = buf;
-		u32 fno = 0;
-		unsigned int cmd = 0xff;
-
-		if (len > 5) {
-			fno = (u32)ev[1] | (u32)ev[2] << 8 | (u32)ev[3] << 16 |
-			      (u32)ev[4] << 24;
-			cmd = ev[5];
-		}
-		dev_info(ccd->dev,
-			 "XAGA-CCD ipi_send: src=%d id=%d len=%u sess=%u frame=%u cmd=%u cmd_sent=%d rdy=%d\n",
-			 mept->mchinfo.chinfo.src, mept->mchinfo.id, len,
-			 len > 5 ? ev[0] : 0xff, fno, cmd,
-			 atomic_read(&mept->ccd_cmd_sent),
-			 atomic_read(&mept->worker_read_rdy));
-	}
-
-	return ret;
+	return 0;
 }
 
 int rpmsg_ccd_ipi_send(struct mtk_rpmsg_rproc_subdev *mtk_subdev,
@@ -246,9 +221,9 @@ void ccd_master_listen(struct mtk_ccd *ccd,
 	wake_up(&mtk_subdev->ccd_listen_wq);
 	mutex_unlock(&mtk_subdev->master_listen_lock);
 
-	dev_info(ccd->dev,
-		 "XAGA-CCD master_listen: name=%s src=%d cmd=%d\n",
-		 listen_obj->name, listen_obj->src, listen_obj->cmd);
+	dev_dbg(ccd->dev,
+		"XAGA-CCD master_listen: name=%s src=%d cmd=%d\n",
+		listen_obj->name, listen_obj->src, listen_obj->cmd);
 }
 EXPORT_SYMBOL_GPL(ccd_master_listen);
 
@@ -363,9 +338,9 @@ int ccd_worker_read(struct mtk_ccd *ccd, struct ccd_worker_item *read_obj,
 	memcpy(read_obj, &ccd_params->worker_obj, sizeof(*read_obj));
 	*files = ccd_params->files;
 	kfree(ccd_params);
-	dev_info(ccd->dev,
-		 "XAGA-CCD worker_read: got src=%d id=%d len=%u\n",
-		 read_obj->src, read_obj->id, read_obj->len);
+	dev_dbg(ccd->dev,
+		"XAGA-CCD worker_read: got src=%d id=%d len=%u\n",
+		read_obj->src, read_obj->id, read_obj->len);
 err_ret:
 	kref_put(&mept->ept.refcount, __ept_release);
 err_put:
@@ -387,11 +362,6 @@ void ccd_worker_write(struct mtk_ccd *ccd,
             dev_dbg(ccd->dev, "mtk_subdev is not exist\n");
             return;
         }
-
-	dev_info(ccd->dev,
-		 "XAGA-CCD worker_write: ENTER src=%d id=%d len=%u sbuf5=%u\n",
-		 write_obj->src, write_obj->id, write_obj->len,
-		 write_obj->len > 5 ? write_obj->sbuf[5] : 0xff);
 
 	mutex_lock(&mtk_subdev->endpoints_lock);
 

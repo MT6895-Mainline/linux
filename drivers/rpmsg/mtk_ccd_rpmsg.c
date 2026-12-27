@@ -429,9 +429,9 @@ mtk_create_client_msgdevice(struct rproc_subdev *subdev,
 	mtk_subdev->listen_obj.src = mdev->rpdev.src;
 	mtk_subdev->listen_obj.cmd = CCD_MASTER_CMD_CREATE;
 
-	dev_info(&mtk_subdev->pdev->dev,
-		 "XAGA-CCD listen_obj ready: name=%s src=%d cmd=%d\n",
-		 mdev->rpdev.id.name, mdev->rpdev.src, CCD_MASTER_CMD_CREATE);
+	dev_dbg(&mtk_subdev->pdev->dev,
+		"XAGA-CCD listen_obj ready: name=%s src=%d cmd=%d\n",
+		mdev->rpdev.id.name, mdev->rpdev.src, CCD_MASTER_CMD_CREATE);
 
 	atomic_set(&mtk_subdev->listen_obj_rdy, CCD_LISTEN_OBJECT_READY);
 	wake_up(&mtk_subdev->master_listen_wq);

@@ -1698,9 +1698,9 @@ static int mtkdip_ioc_add_iova(struct v4l2_subdev *subdev, void *arg)
 					first = sg_phys(sg);
 				total += sg->length;
 			}
-			pr_info("XAGA-REGBUF fd=%d pa=0x%llx size=0x%zx nents=%d iova=0x%llx\n",
-				kfd[i], (u64)first, total, sgt->nents,
-				(u64)dma_addr);
+			pr_debug("XAGA-REGBUF fd=%d pa=0x%llx size=0x%zx nents=%d iova=0x%llx\n",
+				 kfd[i], (u64)first, total, sgt->nents,
+				 (u64)dma_addr);
 		}
 
 		/*
@@ -1709,8 +1709,8 @@ static int mtkdip_ioc_add_iova(struct v4l2_subdev *subdev, void *arg)
 		 * addresses the engine is told to fetch from is how we catch a
 		 * disagreement between the vendor HAL's memory layout and ours.
 		 */
-		pr_info("XAGA-ADDIOVA u=%d/%d fd=%d size=0x%llx iova=0x%llx\n",
-			i, fd_tbl->fd_num, kfd[i], (u64)dmabuf->size, (u64)dma_addr);
+		pr_debug("XAGA-ADDIOVA u=%d/%d fd=%d size=0x%llx iova=0x%llx\n",
+			 i, fd_tbl->fd_num, kfd[i], (u64)dmabuf->size, (u64)dma_addr);
 
 		fd_iova = vzalloc(sizeof(*fd_iova));
 		fd_iova->ionfd = kfd[i];

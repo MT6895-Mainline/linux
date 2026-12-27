@@ -135,29 +135,6 @@ MODULE_PARM_DESC(p_thr0_override, "hex iova: override THR0 base (unmapped probe)
 static void *xaga_cq_va;
 static dma_addr_t xaga_cq_iova;
 static unsigned int xaga_cq_size;
-static const u32 xaga_aa_tbl[119] = {
-	0x00000001, 0x00080008, 0x00240012, 0x00240012, 0x00600080, 0x02000200,
-	0x00000200, 0x00000fff, 0x0000ffff, 0x0000ffff, 0x0000ffff, 0x00000001,
-	0x00000001, 0x00000001, 0x00000ffe, 0x00000ffe, 0x00000ffe, 0x00040004,
-	0x00000004, 0x0fe00fe0, 0x00000ffe, 0x0001948b, 0x0000ca46, 0x0001948b,
-	0x00000065, 0x00000001, 0x00000001, 0x00000000, 0x02000200, 0x00000200,
-	0x020001f0, 0x000001f1, 0x020001f0, 0x000001f1, 0x020001f0, 0x000001f1,
-	0x03ef00ff, 0x00000000, 0x00000000, 0x3f653d55, 0x3eb83e45, 0x3f653ccd,
-	0x3e453d90, 0x00043f65, 0x3ec63e0a, 0x00223f65, 0x3e0a3d9a, 0x00bc0004,
-	0x3ec63e0a, 0x018400bc, 0x3ec63e3e, 0x00bc0022, 0x3e0a3d9a, 0x00000000,
-	0x00000000, 0x00000000, 0x00000000, 0x00000200, 0x00000000, 0x00000200,
-	0x00000000, 0x00090200, 0xffffff65, 0xfffffd9a, 0xfffffccd, 0xfffffd90,
-	0x00000000, 0x02000200, 0x00000200, 0x02000200, 0x00000200, 0x0fff0fff,
-	0x00000fff, 0x00000200, 0x00000000, 0x00000200, 0x00000000, 0x00090200,
-	0x000000fe, 0x00003f3f, 0x21034444, 0x00004444, 0x06c70000, 0x02430000,
-	0x06c70000, 0x02430000, 0x06c70000, 0x02430000, 0x06c70000, 0x02430000,
-	0x06c70000, 0x02430000, 0x051501b1, 0x01b20090, 0x21031111, 0x00004411,
-	0x06c70000, 0x02430000, 0x06c70000, 0x02430000, 0x06c70000, 0x02430000,
-	0x06c70000, 0x02430000, 0x06c70000, 0x02430000, 0x051501b1, 0x01b20090,
-	0x00000000, 0x00000000, 0x00000007, 0x00000295, 0x06c70243, 0x00000000,
-	0x00000000, 0x00000001, 0x01000000, 0x01000fff, 0x00000000,
-};
-
 
 /* Statistics DMA buffer: ULC writes AAHO (AE/AWB), AFO (AF), TNCSBO,
  * TSFSO_R1/R2, LTMSO and FLKO here. LSCI/AAI inputs also point into it as
@@ -174,12 +151,6 @@ static const u32 xaga_aa_tbl[119] = {
 
 static void *xaga_stats_va;
 static dma_addr_t xaga_stats_dma;
-/* FHO (frame handshaker) info entry: the hardware DMA-writes the per-frame
- * handshake block here, so it must be a mapped buffer of its own. Placing it
- * at work-buffer + 0x8000 faulted (the CQ work buffer maps exactly 0x8000) and
- * aborted the CQ frame handshake, leaving REG_FRAME_SEQ_NUM stuck at 0. */
-static void *xaga_fho_va;
-static dma_addr_t xaga_fho_dma;
 static int xaga_stats_dumps;
 static struct delayed_work xaga_stats_dwork;
 static int p_stats_dump = 1;
@@ -237,10 +208,12 @@ module_param(p_yuv_copy, int, 0644);
 static int p_yuv_pat;
 module_param(p_yuv_pat, int, 0644);
 
-/* defined further down; the copy helper needs them */
+/* Limit the frame copy in KiB (0 = whole buffer). */
+static int p_copy_kb = 512;
+module_param(p_copy_kb, int, 0644);
+
 static void *xaga_yuv_va;
 static dma_addr_t xaga_yuv_dma;
-static int p_copy_kb;
 
 /*
  * Safe CAM_YUV frame copy.  Called from mtk_cam_req_return_pipe_buffers() while
@@ -273,21 +246,7 @@ void xaga_yuv_frame_copy(struct vb2_buffer *vb)
 			    sz, ((u32 *)xaga_yuv_va)[0], dst);
 }
 EXPORT_SYMBOL_GPL(xaga_yuv_frame_copy);
-/* saved at compose time so the IRQ (where the scratch actually holds the frame)
- * can copy it into the buffer that will be delivered. */
-static void *xaga_mb_va;
-static size_t xaga_mb_sz;
-static u32 xaga_last_sof;
-/* ring of main-stream buffers seen at compose time; the synthetic completion
- * dequeues the oldest queued one, so filling all of them guarantees the
- * delivered frame carries the image. */
-#define XAGA_MB_RING 8
-static void *xaga_mb_ring[XAGA_MB_RING];
-static int xaga_mb_n;
-static u64 xaga_last_copy_ns;
-/* bytes per buffer for the p_yuv_copy==2 ring fill (0 = whole buffer) */
-static int p_copy_kb = 512;
-module_param(p_copy_kb, int, 0644);
+
 /*
  * 1 (default) = also replay the statistics-scenario blocks our curated table
  * carries (offsets >= 0x1040: AA/AF windows, histogram/LSC tables, the
@@ -537,11 +496,6 @@ module_param(p_raw_servant, int, 0644);
  * still driven by our own stats/IMGO sections). */
 static int p_raw_full;
 module_param(p_raw_full, int, 0644);
-static void *xaga_yuv_va;
-static dma_addr_t xaga_yuv_dma;
-/* Scratch for the raw page-3 0x45d0 coefficient DMA base pair. */
-static void *xaga_raw_extra_va;
-static dma_addr_t xaga_raw_extra_dma;
 
 /* YUV-page ORIDMAO output base offsets (REG_YUVO_R1_BASE .. TNCSYO_R1_BASE). */
 static const u32 xaga_yuv_out[] = {
@@ -554,13 +508,6 @@ static const u32 xaga_yuv_out[] = {
 	0x4ac0,				/* ACTSO_R1 */
 	0x4bc0,				/* TNCSYO_R1 */
 };
-
-/* Fill the 10-value IMGO ORIDMA block (see layout above). */
-
-static dma_addr_t xaga_imgo_iova, xaga_aao_iova;
-static unsigned int xaga_w, xaga_h;
-static void *xaga_aao_va;	/* meta (AAO stats) buffer VA */
-static unsigned int xaga_aao_size;
 
 static int debug_dump_fbc;
 module_param(debug_dump_fbc, int, 0644);
@@ -1985,13 +1932,13 @@ void apply_cq(struct mtk_raw_device *dev,
 				       dev->base + REG_CQ_SUB_THR0_DESC_SIZE_2);
 		}
 
-		dev_info(dev->dev,
-			 "XAGA-CQ apply: main=0x%llx size=%u sub=0x%llx/%u offset=%u trigger=%d hsf=%d | RD base=0x%x size=%u\n",
-			 (u64)main, cq_size, (u64)sub, sub_cq_size, sub_cq_offset,
-			 trigger,
-			 dev->pipeline->res_config.enable_hsf_raw,
-			 readl_relaxed(dev->base + REG_CQ_THR0_BASEADDR),
-			 readl_relaxed(dev->base + REG_CQ_THR0_DESC_SIZE));
+		dev_dbg(dev->dev,
+			"XAGA-CQ apply: main=0x%llx size=%u sub=0x%llx/%u offset=%u trigger=%d hsf=%d | RD base=0x%x size=%u\n",
+			(u64)main, cq_size, (u64)sub, sub_cq_size, sub_cq_offset,
+			trigger,
+			dev->pipeline->res_config.enable_hsf_raw,
+			readl_relaxed(dev->base + REG_CQ_THR0_BASEADDR),
+			readl_relaxed(dev->base + REG_CQ_THR0_DESC_SIZE));
 
 		/* Vendor ground truth: SUB_THR0_1 stays 0 (unused). The
 		 * SCQ engine runs off SUB_THR0_2, programmed above.
@@ -5131,9 +5078,9 @@ int mtk_raw_set_src_pad_fmt(struct v4l2_subdev *sd,
 	if (!mtk_raw_fmt_get_res(sd, fmt, &res))
 		res = pipe->user_res;
 
-	pr_info("XAGA-SFMT pad=%d(%s) which=%d w=%u h=%u code=0x%x\n",
-		fmt->pad, node->desc.name, fmt->which,
-		fmt->format.width, fmt->format.height, fmt->format.code);
+	pr_debug("XAGA-SFMT pad=%d(%s) which=%d w=%u h=%u code=0x%x\n",
+		 fmt->pad, node->desc.name, fmt->which,
+		 fmt->format.width, fmt->format.height, fmt->format.code);
 
 	if (node->desc.pad_ops->set_pad_fmt) {
 		/* call source pad's set_pad_fmt op to adjust fmt by pad */

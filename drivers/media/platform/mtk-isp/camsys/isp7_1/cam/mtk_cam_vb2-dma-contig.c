@@ -443,22 +443,8 @@ static int mtk_cam_vb2_map_dmabuf(void *mem_priv)
 
 	/* checking if dmabuf is big enough to store contiguous chunk */
 	contig_size = mtk_cam_vb2_get_contiguous_size(sgt);
-	{
-		struct scatterlist *sg;
-		unsigned int k;
-
-		dev_info(buf->dev,
-			 "XAGA-MAPDMABUF dev=%s want=%lu dmabuf=%zu nents=%u contig=%lu\n",
-			 dev_name(buf->dev), buf->size,
-			 buf->db_attach->dmabuf->size, sgt->nents, contig_size);
-		for_each_sgtable_dma_sg(sgt, sg, k) {
-			if (k >= 8)
-				break;
-			dev_info(buf->dev,
-				 "  XAGA-SG[%u] dma=0x%llx len=%u\n",
-				 k, (u64)sg_dma_address(sg), sg_dma_len(sg));
-		}
-	}
+	dev_dbg(buf->dev, "XAGA-MAPDMABUF want=%lu nents=%u contig=%lu\n",
+		buf->size, sgt->nents, contig_size);
 	if (contig_size < buf->size) {
 		pr_err("contiguous chunk is too small %lu/%lu\n",
 		       contig_size, buf->size);

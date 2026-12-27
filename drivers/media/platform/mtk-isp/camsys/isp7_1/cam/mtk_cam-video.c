@@ -272,10 +272,10 @@ static void mtk_cam_vb2_buf_finish(struct vb2_buffer *vb)
 	unsigned int plane;
 
 	/* XAGA trace: userspace is dequeuing this CAMSYS buffer */
-	pr_info("XAGA-DQ %s len0=%u len1=%u np=%u\n", node->desc.name,
-		vb->num_planes > 0 ? vb->planes[0].length : 0,
-		vb->num_planes > 1 ? vb->planes[1].length : 0,
-		vb->num_planes);
+	pr_debug("XAGA-DQ %s len0=%u len1=%u np=%u\n", node->desc.name,
+		 vb->num_planes > 0 ? vb->planes[0].length : 0,
+		 vb->num_planes > 1 ? vb->planes[1].length : 0,
+		 vb->num_planes);
 	u32 *hdr;
 	unsigned int width, height, payload_off, plane_sz;
 
@@ -512,8 +512,7 @@ static int mtk_cam_vb2_start_streaming(struct vb2_queue *vq,
 		}
 #endif
 
-	/* XAGA diag: promoted from dev_dbg (raw streamon gating trace) */
-	dev_info(dev, "%s:%s:ctx(%d): node:%d count info:%d/%d\n", __func__,
+	dev_dbg(dev, "%s:%s:ctx(%d): node:%d count info:%d/%d\n", __func__,
 		node->desc.name, ctx->stream_id, node->desc.id,
 		ctx->streaming_node_cnt, ctx->enabled_node_cnt);
 	mutex_unlock(lock);
@@ -563,10 +562,10 @@ static int mtk_cam_vb2_start_streaming(struct vb2_queue *vq,
 			goto fail_return_buffer;
 		}
 
-		dev_info(dev,
-			 "XAGA-JOIN %s pipe=%d ctx-%d sv_idx=%d nodes=%d used_sv=%u\n",
-			 node->desc.name, node->uid.pipe_id, ctx->stream_id,
-			 sv_idx, ctx->streaming_node_cnt, ctx->used_sv_num);
+		dev_dbg(dev,
+			"XAGA-JOIN %s pipe=%d ctx-%d sv_idx=%d nodes=%d used_sv=%u\n",
+			node->desc.name, node->uid.pipe_id, ctx->stream_id,
+			sv_idx, ctx->streaming_node_cnt, ctx->used_sv_num);
 		return 0;
 	}
 
@@ -665,10 +664,10 @@ static void mtk_cam_vb2_stop_streaming(struct vb2_queue *vq)
 		}
 		ctx->streaming_pipe &= ~(1 << node->uid.pipe_id);
 		ctx->streaming_node_cnt--;
-		dev_info(dev,
-			 "XAGA-DETACH %s pipe=%d from ctx-%d nodes=%d used_sv=%u\n",
-			 node->desc.name, node->uid.pipe_id, ctx->stream_id,
-			 ctx->streaming_node_cnt, ctx->used_sv_num);
+		dev_dbg(dev,
+			"XAGA-DETACH %s pipe=%d from ctx-%d nodes=%d used_sv=%u\n",
+			node->desc.name, node->uid.pipe_id, ctx->stream_id,
+			ctx->streaming_node_cnt, ctx->used_sv_num);
 		return;
 	}
 
@@ -1096,8 +1095,8 @@ static void mtk_cam_vb2_buf_queue(struct vb2_buffer *vb)
 	dma_port = node->desc.dma_port;
 	pipe_id = node->uid.pipe_id;
 	/* XAGA trace: which camsys node actually receives a queued buffer */
-	pr_info("XAGA-QBUF %s pipe=%u req=%d idx=%u\n", node->desc.name, pipe_id,
-		vb->request ? 1 : 0, vb->index);
+	pr_debug("XAGA-QBUF %s pipe=%u req=%d idx=%u\n", node->desc.name, pipe_id,
+		 vb->request ? 1 : 0, vb->index);
 	if (!vb->request) {
 		/**
 		 * Standard (request-less) userspace: no media request is
@@ -1236,9 +1235,9 @@ static void mtk_cam_vb2_buf_queue(struct vb2_buffer *vb)
 		/* See p_yuv_outs: leaving img_outs[] zero for these ports stops
 		 * libccd composing the extra CAM_YUV DRAM branches. */
 		if (!p_yuv_outs) {
-			dev_info(dev,
-				 "XAGA-NRFILL: port=%d left to libccd default (p_yuv_outs=0)\n",
-				 dma_port);
+			dev_dbg(dev,
+				"XAGA-NRFILL: port=%d left to libccd default (p_yuv_outs=0)\n",
+				dma_port);
 			break;
 		}
 
@@ -1263,12 +1262,12 @@ static void mtk_cam_vb2_buf_queue(struct vb2_buffer *vb)
 			img_out->crop.s.h = node->active_fmt.fmt.pix_mp.height;
 		}
 		xaga_p1_probe_take(vb->planes[0].m.fd);
-		dev_info(dev,
-			 "XAGA-NRFILL pipe=%d port=%d id=%d iova=0x%llx size=%u fmt=%d %ux%u str=%u\n",
-			 pipe_id, dma_port, desc_id, (u64)buf->daddr,
-			 img_out->buf[0][0].size, img_out->fmt.format,
-			 img_out->fmt.s.w, img_out->fmt.s.h,
-			 img_out->fmt.stride[0]);
+		dev_dbg(dev,
+			"XAGA-NRFILL pipe=%d port=%d id=%d iova=0x%llx size=%u fmt=%d %ux%u str=%u\n",
+			pipe_id, dma_port, desc_id, (u64)buf->daddr,
+			img_out->buf[0][0].size, img_out->fmt.format,
+			img_out->fmt.s.w, img_out->fmt.s.h,
+			img_out->fmt.stride[0]);
 		break;
 	}
 #if MRAW_READY
@@ -2456,10 +2455,10 @@ int mtk_cam_vidioc_s_fmt(struct file *file, void *fh,
 		/* Configure to video device */
 		node->active_fmt = *f;
 		/* XAGA trace: map HAL stream -> camsys node (size/format) */
-		pr_info("XAGA-VFMT %s fmt=0x%x %ux%u nplanes=%u\n",
-			node->desc.name, f->fmt.pix_mp.pixelformat,
-			f->fmt.pix_mp.width, f->fmt.pix_mp.height,
-			f->fmt.pix_mp.num_planes);
+		pr_debug("XAGA-VFMT %s fmt=0x%x %ux%u nplanes=%u\n",
+			 node->desc.name, f->fmt.pix_mp.pixelformat,
+			 f->fmt.pix_mp.width, f->fmt.pix_mp.height,
+			 f->fmt.pix_mp.num_planes);
 		return 0;
 	}
 

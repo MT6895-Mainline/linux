@@ -76,19 +76,6 @@ void state_transition(struct mtk_camsys_ctrl_state *state_entry,
 {
 	if (state_entry->estate == from)
 		state_entry->estate = to;
-
-	/*
-	 * XAGA trace: the request state machine is where the vendor HAL stalls -
-	 * its requests sit at E_STATE_OUTER and never trigger CQ (the SOF handler
-	 * triggers only at E_STATE_SENSOR) nor reach E_STATE_INNER.  Log just the
-	 * states that matter for triggering so a 30 fps stream cannot flood the
-	 * (small) kernel log buffer.
-	 */
-	if (to == E_STATE_SENSOR || to == E_STATE_CQ || to == E_STATE_INNER)
-		pr_info("XAGA-STATE %ps: %d -> %d\n",
-			__builtin_return_address(0), from, to);
-	if (to == E_STATE_INNER)
-		pr_info("XAGA-INNER %pS <- %pS (from=%d)\n", (void *)__builtin_return_address(0), (void *)__builtin_return_address(1), from);
 }
 
 static void mtk_cam_event_eos(struct mtk_raw_pipeline *pipeline)
@@ -704,7 +691,6 @@ fail_switch_stop:
 
 void mtk_cam_req_seninf_change(struct mtk_cam_request *req)
 {
-	struct media_pipeline *m_pipe;
 	struct mtk_cam_ctx *ctx;
 	struct mtk_cam_device *cam =
 		container_of(req->req.mdev, struct mtk_cam_device, media_dev);
@@ -1255,9 +1241,7 @@ void mtk_cam_subspl_req_prepare(struct mtk_camsys_sensor_ctrl *sensor_ctrl)
 		}
 	}
 	req_stream_data = mtk_cam_get_req_s_data(ctx, ctx->stream_id, sensor_seq_no_next);
-	pr_info("XAGA-ENQ-LOOKUP %ps stream=%u next=%u found=%d\n", __builtin_return_address(0), ctx->stream_id, sensor_seq_no_next, !!req_stream_data);
 	if (req_stream_data) {
-		pr_info("XAGA-ENQ seq=%u next=%u estate=%d\n", req_stream_data->frame_seq_no, sensor_seq_no_next, req_stream_data->state.estate);
 		if (req_stream_data->state.estate == E_STATE_READY) {
 			dev_dbg(cam->dev, "[%s] sensor_no:%d stream_no:%d\n", __func__,
 					sensor_seq_no_next, req_stream_data->frame_seq_no);
@@ -1266,7 +1250,6 @@ void mtk_cam_subspl_req_prepare(struct mtk_camsys_sensor_ctrl *sensor_ctrl)
 			spin_lock(&sensor_ctrl->camsys_state_lock);
 			list_add_tail(&req_stream_data->state.state_element,
 					  &sensor_ctrl->camsys_state_list);
-	pr_info("XAGA-LISTADD1 %pS seq=%u estate=%d\n", (void *)__builtin_return_address(0), req_stream_data->frame_seq_no, req_stream_data->state.estate);
 			state_transition(&req_stream_data->state,
 				E_STATE_READY, E_STATE_SUBSPL_READY);
 			spin_unlock(&sensor_ctrl->camsys_state_lock);
@@ -1377,7 +1360,6 @@ mtk_cam_set_sensor_full(struct mtk_cam_request_stream_data *s_data,
 	spin_lock(&sensor_ctrl->camsys_state_lock);
 	list_add_tail(&s_data->state.state_element,
 		      &sensor_ctrl->camsys_state_list);
-	pr_info("XAGA-LISTADD2 %pS seq=%d estate=%d\n", (void *)__builtin_return_address(0), s_data->frame_seq_no, s_data->state.estate);
 	atomic_set(&sensor_ctrl->sensor_request_seq_no, s_data->frame_seq_no);
 	spin_unlock(&sensor_ctrl->camsys_state_lock);
 
@@ -1671,7 +1653,6 @@ static void mtk_cam_try_set_sensor(struct mtk_cam_ctx *ctx)
 	}
 
 	req_stream_data =  mtk_cam_get_req_s_data(ctx, ctx->stream_id, sensor_seq_no_next);
-	pr_info("XAGA-ENQ-LOOKUP2 %ps stream=%u next=%u found=%d\n", __builtin_return_address(0), ctx->stream_id, sensor_seq_no_next, !!req_stream_data);
 	if (req_stream_data) {
 		req = mtk_cam_s_data_get_req(req_stream_data);
 		if (req->ctx_used & (1 << req_stream_data->pipe_id) &&
@@ -1814,7 +1795,7 @@ static enum hrtimer_restart sensor_deadline_timer_handler(struct hrtimer *t)
 	if (drained_res == 0) {
 		sen_no = atomic_read(&sensor_ctrl->sensor_enq_seq_no);
 		enq_no = atomic_read(&ctx->enqueued_frame_seq_no);
-		dev_info(cam->dev,
+		dev_dbg(cam->dev,
 			"[XAGA-TMR] enq:%d sen:%d drained:%d -> %s\n",
 			enq_no, sen_no, drained_res,
 			(enq_no >= sen_no) ? "queue sensor work" : "SKIP (hal not ahead)");
@@ -1952,7 +1933,6 @@ int mtk_camsys_raw_subspl_state_handle(struct mtk_raw_device *raw_dev,
 	}
 	mtk_cam_sof_timer_setup(ctx);
 	/* Transit outer state to inner state */
-	pr_info("XAGA-INNERGATE wq=%d drop=%d inner=%d ispreq=%d outer_estate=%d\n", !!sensor_ctrl->sensorsetting_wq, atomic_read(&sensor_ctrl->initial_drop_frame_cnt), frame_idx_inner, atomic_read(&sensor_ctrl->isp_request_seq_no), state_outer ? state_outer->estate : -1);
 	if (state_outer && sensor_ctrl->sensorsetting_wq) {
 		req = mtk_cam_ctrl_state_get_req(state_outer);
 		req_stream_data = mtk_cam_req_get_s_data(req, ctx->stream_id, 0);
@@ -2085,7 +2065,6 @@ static int mtk_camsys_raw_state_handle(struct mtk_raw_device *raw_dev,
 				}
 			}
 			/* Find inner state element request*/
-			pr_info("XAGA-RAWFS scan estate=%d\n", state_temp->estate);
 			if (state_temp->estate == E_STATE_INNER ||
 			    state_temp->estate == E_STATE_INNER_HW_DELAY) {
 				state_inner = state_temp;
@@ -2953,7 +2932,6 @@ static void mtk_camsys_raw_frame_start(struct mtk_raw_device *raw_dev,
 	}
 
 	/* Find request of this dequeued frame */
-	pr_info("XAGA-RAWFS enter inner=%u reqseq=%d\n", irq_info->frame_idx_inner, atomic_read(&sensor_ctrl->sensor_request_seq_no));
 	req_stream_data = mtk_cam_get_req_s_data(ctx, ctx->stream_id, dequeued_frame_seq_no);
 
 	/* Detect no frame done and trigger camsys dump for debugging */
@@ -4377,9 +4355,9 @@ void mtk_cam_frame_done_work(struct work_struct *work)
 	if (is_camsv_subdev(req_stream_data->pipe_id) &&
 	    req_stream_data->pipe_id != ctx->stream_id &&
 	    (req_stream_data->req->flags & MTK_CAM_REQ_FLAG_NO_REQ)) {
-		pr_info("XAGA-FD camsv-only seq=%u pipe=%u ctx=%d\n",
-			req_stream_data->frame_seq_no,
-			req_stream_data->pipe_id, ctx->stream_id);
+		pr_debug("XAGA-FD camsv-only seq=%u pipe=%u ctx=%d\n",
+			 req_stream_data->frame_seq_no,
+			 req_stream_data->pipe_id, ctx->stream_id);
 		mtk_cam_sv_finish_buf(req_stream_data);
 		if (mtk_cam_s_data_set_buf_state(req_stream_data,
 						 VB2_BUF_STATE_DONE))
@@ -4415,8 +4393,8 @@ void mtk_camsys_frame_done(struct mtk_cam_ctx *ctx,
 	int feature;
 
 	/* XAGA trace: completion requested for this frame */
-	pr_info("XAGA-FD camsys_frame_done seq=%u pipe=%u\n",
-		frame_seq_no, pipe_id);
+	pr_debug("XAGA-FD camsys_frame_done seq=%u pipe=%u\n",
+		 frame_seq_no, pipe_id);
 
 	if (mtk_cam_is_stagger(ctx) && is_raw_subdev(pipe_id)) {
 		/*check if switch request 's previous frame done may trigger tg db toggle */
@@ -4456,24 +4434,8 @@ void mtk_camsys_frame_done(struct mtk_cam_ctx *ctx,
 	if (req_stream_data) {
 		req = mtk_cam_s_data_get_req(req_stream_data);
 	} else {
-		struct mtk_cam_request *rq, *rq_p;
-		int qi = 0;
-
 		dev_info(ctx->cam->dev, "%s:ctx-%d:pipe-%d:req(%d) not found!\n",
 			 __func__, ctx->stream_id, pipe_id, frame_seq_no);
-		spin_lock(&ctx->cam->running_job_lock);
-		list_for_each_entry_safe(rq, rq_p,
-					 &ctx->cam->running_job_list, list) {
-			dev_info(ctx->cam->dev,
-				 "  XAGA-RUN[%d] %s seq=%d state=%d ir=%d\n",
-				 qi++, rq->req.debug_str,
-				 rq->p_data[pipe_id].s_data[0].frame_seq_no,
-				 atomic_read(&rq->state),
-				 !!(rq->flags & MTK_CAM_REQ_FLAG_IN_RUNNING));
-			if (qi > 6)
-				break;
-		}
-		spin_unlock(&ctx->cam->running_job_lock);
 		return;
 	}
 
@@ -4548,7 +4510,6 @@ void mtk_camsys_state_delete(struct mtk_cam_ctx *ctx,
 
 			if (state_entry == req_state) {
 				list_del(&state_entry->state_element);
-		pr_info("XAGA-LISTDEL %ps estate=%d\n", (void *)__builtin_return_address(0), state_entry->estate);
 				state_found = 1;
 			}
 
@@ -4561,7 +4522,6 @@ void mtk_camsys_state_delete(struct mtk_cam_ctx *ctx,
 				req_state = &s_data->state;
 				if (state_entry == req_state) {
 					list_del(&state_entry->state_element);
-		pr_info("XAGA-LISTDEL %ps estate=%d\n", (void *)__builtin_return_address(0), state_entry->estate);
 					state_found = 1;
 				}
 			}
@@ -5144,9 +5104,9 @@ static int mtk_camsys_event_handle_camsv(struct mtk_cam_device *cam,
 				return -EINVAL;
 			}
 			seq = ctx->sv_dequeued_frame_seq_no[sv_dev_index];
-			dev_info_ratelimited(camsv_dev->dev,
-				"XAGA-SVIRQ camsv-%u: frame done seq=%u ctx-%d sv_idx=%d\n",
-				camsv_dev->id, seq, ctx->stream_id, sv_dev_index);
+			dev_dbg_ratelimited(camsv_dev->dev,
+					    "XAGA-SVIRQ camsv-%u: frame done seq=%u ctx-%d sv_idx=%d\n",
+					    camsv_dev->id, seq, ctx->stream_id, sv_dev_index);
 			mtk_camsys_frame_done(ctx, seq, stream_id);
 		}
 		/* camsv's SOF */
@@ -5498,7 +5458,6 @@ void mtk_camsys_ctrl_stop(struct mtk_cam_ctx *ctx)
 				 &camsys_sensor_ctrl->camsys_state_list,
 				 state_element) {
 		list_del(&state_entry->state_element);
-		pr_info("XAGA-LISTDEL %ps estate=%d\n", (void *)__builtin_return_address(0), state_entry->estate);
 	}
 	spin_unlock(&camsys_sensor_ctrl->camsys_state_lock);
 	if (ctx->sensor) {

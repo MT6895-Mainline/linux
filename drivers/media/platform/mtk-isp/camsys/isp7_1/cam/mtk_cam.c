@@ -893,7 +893,6 @@ STOP_SCAN:
 					   MTK_CAM_REQ_STATE_RUNNING,
 					   MTK_CAM_REQ_STATE_DELETING))
 				del_req = true;
-				pr_info("XAGA-DEQDEC %ps pipe=%d done=0x%x ctxpipe=0x%x campipe=0x%x del_req=%d\n", (void *)__builtin_return_address(0), pipe_id, req->done_status, ctx->streaming_pipe, ctx->cam->streaming_pipe, del_req);
 		}
 		if (is_raw_subdev(pipe_id))
 			vaddr = mtk_cam_get_vbuf_va(ctx, s_data, MTK_RAW_META_OUT_0);
@@ -3295,7 +3294,7 @@ static int mtk_cam_req_update(struct mtk_cam_device *cam,
 static int mtk_cam_dev_req_is_stream_on(struct mtk_cam_device *cam,
 					struct mtk_cam_request *req)
 {
-	dev_info(cam->dev,
+	dev_dbg(cam->dev,
 		"XAGA-STRON pipe_used(0x%x), streaming_pipe(0x%x), req(%s)\n",
 		req->pipe_used, cam->streaming_pipe,
 		req->req.debug_str);
@@ -3539,7 +3538,7 @@ void mtk_cam_dev_req_try_queue(struct mtk_cam_device *cam)
 	unsigned long flags;
 
 	if (!cam->streaming_ctx) {
-		dev_info(cam->dev, "XAGA-TRYQ streams are off\n");
+		dev_dbg(cam->dev, "XAGA-TRYQ streams are off\n");
 		return;
 	}
 
@@ -3571,13 +3570,13 @@ void mtk_cam_dev_req_try_queue(struct mtk_cam_device *cam)
 	spin_unlock(&cam->pending_job_lock);
 
 	if (!enqueue_req_cnt) {
-		dev_info(cam->dev,
-			 "XAGA-TRYQ none runnable (streaming_pipe=0x%x)\n",
-			 cam->streaming_pipe);
+		dev_dbg(cam->dev,
+			"XAGA-TRYQ none runnable (streaming_pipe=0x%x)\n",
+			cam->streaming_pipe);
 		return;
 	}
-	dev_info(cam->dev, "XAGA-TRYQ runnable=%d (streaming_pipe=0x%x)\n",
-		 enqueue_req_cnt, cam->streaming_pipe);
+	dev_dbg(cam->dev, "XAGA-TRYQ runnable=%d (streaming_pipe=0x%x)\n",
+		enqueue_req_cnt, cam->streaming_pipe);
 
 	list_for_each_entry_safe(req, req_prev, &equeue_list, list) {
 		for (i = 0; i < cam->max_stream_num; i++) {
@@ -3739,7 +3738,7 @@ static struct media_request *mtk_cam_req_alloc(struct media_device *mdev)
 	spin_lock_init(&cam_req->done_status_lock);
 	mutex_init(&cam_req->fs.op_lock);
 
-	dev_info(mdev->dev, "XAGA-REQALLOC %p\n", cam_req);
+	dev_dbg(mdev->dev, "XAGA-REQALLOC %p\n", cam_req);
 	return &cam_req->req;
 }
 
@@ -3756,7 +3755,7 @@ static int mtk_cam_req_validate(struct media_request *req)
 		container_of(req->mdev, struct mtk_cam_device, media_dev);
 	int ret = vb2_request_validate(req);
 
-	dev_info(cam->dev, "XAGA-VALID %s ret=%d\n", req->debug_str, ret);
+	dev_dbg(cam->dev, "XAGA-VALID %s ret=%d\n", req->debug_str, ret);
 	return ret;
 }
 
@@ -3880,11 +3879,11 @@ static struct mtk_cam_request *mtk_cam_no_req_create(struct mtk_cam_device *cam,
 void mtk_cam_no_req_add_to_running(struct mtk_cam_device *cam,
 				   struct mtk_cam_request *no_req)
 {
-	dev_info(cam->dev, "XAGA-ADD2RUN %s seq=%d cnt=%d\n",
-		 no_req->req.debug_str,
-		 no_req->p_data[no_req->pipe_used ?
+	dev_dbg(cam->dev, "XAGA-ADD2RUN %s seq=%d cnt=%d\n",
+		no_req->req.debug_str,
+		no_req->p_data[no_req->pipe_used ?
 			__fls(no_req->pipe_used) : 0].s_data[0].frame_seq_no,
-		 cam->running_job_count);
+		cam->running_job_count);
 	spin_lock(&cam->running_job_lock);
 	/*
 	 * The object may still be linked from a previous session (the
@@ -3985,8 +3984,8 @@ struct mtk_cam_request *mtk_cam_no_req_get(struct mtk_cam_device *cam,
 	cam_req = cam->no_req_req[pipe_id][slot];
 	spin_unlock_irqrestore(&cam->pending_job_lock, flags);
 
-	dev_info(cam->dev, "XAGA-NRGET pipe=%d buf=%d slot=%d seq=%d obj=%s\n",
-		 pipe_id, vb->index, slot, seq, cam_req ? "reuse" : "create");
+	dev_dbg(cam->dev, "XAGA-NRGET pipe=%d buf=%d slot=%d seq=%d obj=%s\n",
+		pipe_id, vb->index, slot, seq, cam_req ? "reuse" : "create");
 
 	if (!cam_req) {
 		cam_req = mtk_cam_no_req_create(cam, pipe_id);
@@ -4113,7 +4112,7 @@ static void mtk_cam_req_queue(struct media_request *req)
 	struct mtk_cam_device *cam =
 		container_of(req->mdev, struct mtk_cam_device, media_dev);
 
-	dev_info(cam->dev, "XAGA-REQQ %s\n", req->debug_str);
+	dev_dbg(cam->dev, "XAGA-REQQ %s\n", req->debug_str);
 
 	/* reset done status */
 	cam_req->done_status = 0;
@@ -4165,11 +4164,11 @@ static int mtk_cam_link_notify(struct media_link *link, u32 flags,
 	struct mtk_cam_request_stream_data *stream_data;
 
 	/* XAGA diag: link_notify entry (EINVAL hunt) */
-	dev_info(link->source->entity->graph_obj.mdev->dev,
-		 "XAGA-LNOTIFY %s:%u -> %s:%u flags=0x%x notif=%s\n",
-		 source->name, link->source->index,
-		 sink->name, link->sink->index, flags,
-		 notification == MEDIA_DEV_NOTIFY_PRE_LINK_CH ? "PRE" : "POST");
+	dev_dbg(link->source->entity->graph_obj.mdev->dev,
+		"XAGA-LNOTIFY %s:%u -> %s:%u flags=0x%x notif=%s\n",
+		source->name, link->source->index,
+		sink->name, link->sink->index, flags,
+		notification == MEDIA_DEV_NOTIFY_PRE_LINK_CH ? "PRE" : "POST");
 
 	if (source->function != MEDIA_ENT_F_VID_IF_BRIDGE ||
 		notification != MEDIA_DEV_NOTIFY_POST_LINK_CH)
@@ -4184,9 +4183,9 @@ static int mtk_cam_link_notify(struct media_link *link, u32 flags,
 		 * Without it mtk_cam_req_seninf_change() never runs, the TG never
 		 * gets TG_VFDATA_EN and no frame starts.
 		 */
-		dev_info(link->source->entity->graph_obj.mdev->dev,
-			 "XAGA-LNOTIFY rejected: ctx=%d streaming=%d flags=0x%x (need bridge+POST+streaming+ENABLED)",
-			 !!ctx, ctx ? ctx->streaming : -1, flags);
+		dev_dbg(link->source->entity->graph_obj.mdev->dev,
+			"XAGA-LNOTIFY rejected: ctx=%d streaming=%d flags=0x%x (need bridge+POST+streaming+ENABLED)",
+			!!ctx, ctx ? ctx->streaming : -1, flags);
 		return v4l2_pipeline_link_notify(link, flags, notification);
 	}
 
@@ -4204,7 +4203,7 @@ static int mtk_cam_link_notify(struct media_link *link, u32 flags,
 	cam_req->ctx_link_update |= 1 << ctx->stream_id;
 	media_request_put(req);
 
-	dev_info(cam->dev, "XAGA-LNOTIFY accepted ctx:%d req:%s old:%s new:%s ctx_link_update=0x%x\n",
+	dev_dbg(cam->dev, "XAGA-LNOTIFY accepted ctx:%d req:%s old:%s new:%s ctx_link_update=0x%x\n",
 		ctx->stream_id, req->debug_str,
 		stream_data->seninf_old->name,
 		stream_data->seninf_new->name, cam_req->ctx_link_update);
@@ -4559,36 +4558,69 @@ struct mtk_raw_device *get_master_raw_dev(struct mtk_cam_device *cam,
 	return dev_get_drvdata(dev_master);
 }
 
-struct mtk_raw_device *get_slave_raw_dev(struct mtk_cam_device *cam,
-					 struct mtk_raw_pipeline *pipe)
+/* Twin and triplet modes reserve consecutive RAW engines after the master. */
+static int mtk_cam_raw_slaves(struct mtk_cam_device *cam, struct mtk_raw_pipeline *pipe,
+			      struct mtk_raw_device **slaves)
 {
-	struct device *dev_slave;
-	unsigned int i;
+	unsigned int count = pipe->res_config.raw_num_used;
+	unsigned int limit = min_t(unsigned int, cam->num_raw_drivers, RAW_PIPELINE_NUM);
+	unsigned int first, i;
 
-	for (i = 0; i < cam->num_raw_drivers - 1; i++) {
-		if (pipe->enabled_raw & (1 << i)) {
-			dev_slave = cam->raw.devs[i + 1];
-			break;
-		}
+	if (count <= 1)
+		return 0;
+	if (count > limit)
+		return -EINVAL;
+
+	first = get_master_raw_id(limit, pipe->enabled_raw);
+	if (first + count > limit)
+		return -EINVAL;
+
+	for (i = 1; i < count; i++) {
+		struct device *dev = cam->raw.devs[first + i];
+
+		if (!(pipe->enabled_raw & BIT(first + i)) || !dev)
+			return -ENODEV;
+		slaves[i - 1] = dev_get_drvdata(dev);
+		if (!slaves[i - 1])
+			return -ENODEV;
 	}
 
-	return dev_get_drvdata(dev_slave);
+	return count - 1;
 }
 
-struct mtk_raw_device *get_slave2_raw_dev(struct mtk_cam_device *cam,
-					  struct mtk_raw_pipeline *pipe)
+static int mtk_cam_bind_raw_pipeline(struct mtk_cam_device *cam, struct mtk_raw_pipeline *pipe,
+				     struct mtk_raw_device *master)
 {
-	struct device *dev_slave;
-	unsigned int i;
+	struct mtk_raw_device *slaves[RAW_PIPELINE_NUM - 1];
+	int i, n;
 
-	for (i = 0; i < cam->num_raw_drivers; i++) {
-		if (pipe->enabled_raw & (1 << i)) {
-			dev_slave = cam->raw.devs[i + 2];
-			break;
-		}
+	n = mtk_cam_raw_slaves(cam, pipe, slaves);
+	if (n < 0)
+		return n;
+
+	master->pipeline = pipe;
+	for (i = 0; i < n; i++)
+		slaves[i]->pipeline = pipe;
+	return 0;
+}
+
+static void mtk_cam_configure_raw_slaves(struct mtk_cam_ctx *ctx, bool init)
+{
+	struct mtk_raw_device *slaves[RAW_PIPELINE_NUM - 1];
+	int i, n;
+
+	n = mtk_cam_raw_slaves(ctx->cam, ctx->pipe, slaves);
+	if (n < 0) {
+		dev_err(ctx->cam->dev, "Invalid RAW engine group: %d\n", n);
+		return;
 	}
 
-	return dev_get_drvdata(dev_slave);
+	for (i = 0; i < n; i++) {
+		if (init)
+			initialize(slaves[i], 1);
+		else
+			stream_on(slaves[i], 0);
+	}
 }
 
 struct mtk_yuv_device *get_yuv_dev(struct mtk_raw_device *raw_dev)
@@ -5093,7 +5125,7 @@ static void isp_tx_frame_worker(struct work_struct *work)
 
 	if (ctx->used_raw_num == 0) {
 		/* XAGA diag: promoted from dev_dbg (raw frame tx trace) */
-		dev_info(cam->dev, "XAGA-TXRAW raw is un-used, skip frame work");
+		dev_dbg(cam->dev, "XAGA-TXRAW raw is un-used, skip frame work");
 		return;
 	}
 
@@ -5332,12 +5364,12 @@ static void isp_tx_frame_worker(struct work_struct *work)
 			*(u32 *)(p + 0x24) = o->buf[0][0].size;
 			p[-2] = o->uid.pipe_id;
 			p[-1] = o->uid.id;
-			dev_info(cam->dev,
-				 "XAGA-VFMT out[%u] @0x%lx fmt=%d %ux%u str=%u iova=0x%llx size=%u\n",
-				 k, (unsigned long)(0x48 + (size_t)k * 0x918),
-				 o->fmt.format, o->fmt.s.w, o->fmt.s.h,
-				 o->fmt.stride[0],
-				 (u64)o->buf[0][0].iova, o->buf[0][0].size);
+			dev_dbg(cam->dev,
+				"XAGA-VFMT out[%u] @0x%lx fmt=%d %ux%u str=%u iova=0x%llx size=%u\n",
+				k, (unsigned long)(0x48 + (size_t)k * 0x918),
+				o->fmt.format, o->fmt.s.w, o->fmt.s.h,
+				o->fmt.stride[0],
+				(u64)o->buf[0][0].iova, o->buf[0][0].size);
 		}
 	}
 
@@ -5371,11 +5403,11 @@ static void isp_tx_frame_worker(struct work_struct *work)
 					  &event, sizeof(event));
 		else
 			cret = -ENODEV;
-		dev_info(cam->dev,
-			 "XAGA-TXRAW CCD frame sent: ctx:%d, seq:%d ret:%d (%s)\n",
-			 session->session_id,
-			 req_stream_data->frame_seq_no, cret,
-			 ctx->rpmsg_dev ? "rpmsg" : "no rpmsg_dev");
+		if (cret)
+			dev_warn_ratelimited(cam->dev,
+					     "CCD frame send failed: ctx:%d seq:%d ret:%d\n",
+					     session->session_id,
+					     req_stream_data->frame_seq_no, cret);
 	}
 }
 
@@ -5588,17 +5620,7 @@ void mtk_cam_sensor_switch_stop_reinit_hw(struct mtk_cam_ctx *ctx,
 			mtk_cam_seninf_set_camtg(s_data->seninf_old, PAD_SRC_RAW2, 0xFF);
 			immediate_stream_off(raw_dev);
 		}
-		/* Twin */
-		if (ctx->pipe->res_config.raw_num_used != 1) {
-			struct mtk_raw_device *raw_dev_slave =
-						get_slave_raw_dev(cam, ctx->pipe);
-			stream_on(raw_dev_slave, 0);
-			if (ctx->pipe->res_config.raw_num_used == 3) {
-				struct mtk_raw_device *raw_dev_slave2 =
-					get_slave2_raw_dev(cam, ctx->pipe);
-				stream_on(raw_dev_slave2, 0);
-			}
-		}
+		mtk_cam_configure_raw_slaves(ctx, false);
 	}
 
 	/* stop the camsv for special scenario */
@@ -5669,17 +5691,7 @@ void mtk_cam_sensor_switch_stop_reinit_hw(struct mtk_cam_ctx *ctx,
 			/* Sub sample */
 			if (mtk_cam_feature_is_subsample(feature))
 				subsample_enable(raw_dev);
-			/* Twin */
-			if (ctx->pipe->res_config.raw_num_used != 1) {
-				struct mtk_raw_device *raw_dev_slave =
-				get_slave_raw_dev(cam, ctx->pipe);
-				initialize(raw_dev_slave, 1);
-				if (ctx->pipe->res_config.raw_num_used == 3) {
-					struct mtk_raw_device *raw_dev_slave2 =
-						get_slave2_raw_dev(cam, ctx->pipe);
-					initialize(raw_dev_slave2, 1);
-				}
-			}
+			mtk_cam_configure_raw_slaves(ctx, true);
 		}
 	}
 }
@@ -5710,8 +5722,8 @@ void mtk_cam_dev_req_enqueue(struct mtk_cam_device *cam,
 {
 	unsigned int i, j;
 
-	dev_info(cam->dev, "XAGA-ENQ %s pipe_used=0x%x streaming_ctx=0x%x\n",
-		 req->req.debug_str, req->pipe_used, cam->streaming_ctx);
+	dev_dbg(cam->dev, "XAGA-ENQ %s pipe_used=0x%x streaming_ctx=0x%x\n",
+		req->req.debug_str, req->pipe_used, cam->streaming_ctx);
 
 	for (i = 0; i < cam->max_stream_num; i++) {
 		if (req->pipe_used & (1 << i)) {
@@ -6258,22 +6270,10 @@ int mtk_cam_s_data_dev_config(struct mtk_cam_request_stream_data *s_data,
 	raw_dev = dev_get_drvdata(dev_raw);
 	for (i = 0; i < RAW_PIPELINE_NUM; i++)
 		if (raw->pipelines[i].enabled_raw & 1 << raw_dev->id) {
-			raw_dev->pipeline = &raw->pipelines[i];
-			/* TWIN case */
-			if (raw->pipelines[i].res_config.raw_num_used != 1) {
-				struct mtk_raw_device *raw_dev_slave =
-						get_slave_raw_dev(cam, ctx->pipe);
-				raw_dev_slave->pipeline = &raw->pipelines[i];
-				dev_dbg(dev, "twin master/slave raw_id:%d/%d\n",
-					raw_dev->id, raw_dev_slave->id);
-				if (raw->pipelines[i].res_config.raw_num_used == 3) {
-					struct mtk_raw_device *raw_dev_slave2 =
-						get_slave2_raw_dev(cam, ctx->pipe);
-					raw_dev_slave2->pipeline = &raw->pipelines[i];
-					dev_dbg(dev, "triplet m/s/s2 raw_id:%d/%d/%d\n",
-						raw_dev->id, raw_dev_slave->id, raw_dev_slave2->id);
-				}
-			}
+			int err = mtk_cam_bind_raw_pipeline(cam, &raw->pipelines[i], raw_dev);
+
+			if (err)
+				return err;
 			break;
 		}
 
@@ -6552,22 +6552,10 @@ int mtk_cam_dev_config(struct mtk_cam_ctx *ctx, bool streaming, bool config_pipe
 	raw_dev = dev_get_drvdata(dev_raw);
 	for (i = 0; i < RAW_PIPELINE_NUM; i++)
 		if (raw->pipelines[i].enabled_raw & 1 << raw_dev->id) {
-			raw_dev->pipeline = &raw->pipelines[i];
-			/* TWIN case */
-			if (raw->pipelines[i].res_config.raw_num_used != 1) {
-				struct mtk_raw_device *raw_dev_slave =
-						get_slave_raw_dev(cam, ctx->pipe);
-				raw_dev_slave->pipeline = &raw->pipelines[i];
-				dev_dbg(dev, "twin master/slave raw_id:%d/%d\n",
-					raw_dev->id, raw_dev_slave->id);
-				if (raw->pipelines[i].res_config.raw_num_used == 3) {
-					struct mtk_raw_device *raw_dev_slave2 =
-						get_slave2_raw_dev(cam, ctx->pipe);
-					raw_dev_slave2->pipeline = &raw->pipelines[i];
-					dev_dbg(dev, "triplet m/s/s2 raw_id:%d/%d/%d\n",
-						raw_dev->id, raw_dev_slave->id, raw_dev_slave2->id);
-				}
-			}
+			int err = mtk_cam_bind_raw_pipeline(cam, &raw->pipelines[i], raw_dev);
+
+			if (err)
+				return err;
 			break;
 		}
 
@@ -6645,7 +6633,7 @@ faile_release_msg_dev:
 
 static int mtk_cam_runtime_suspend(struct device *dev)
 {
-	pr_info("XAGA-HB camsys runtime_suspend\n");
+	pr_debug("XAGA-HB camsys runtime_suspend\n");
 	dev_dbg(dev, "- %s\n", __func__);
 
 	return 0;
@@ -6653,7 +6641,7 @@ static int mtk_cam_runtime_suspend(struct device *dev)
 
 static int mtk_cam_runtime_resume(struct device *dev)
 {
-	pr_info("XAGA-HB camsys runtime_resume\n");
+	pr_debug("XAGA-HB camsys runtime_resume\n");
 	dev_dbg(dev, "- %s\n", __func__);
 
 	mtk_cam_timesync_init(true);
@@ -6969,8 +6957,8 @@ struct mtk_cam_ctx *mtk_cam_start_ctx(struct mtk_cam_device *cam,
 	i = 0;
 	while ((entity = media_graph_walk_next(&graph))) {
 		/* XAGA diag: promoted from dev_dbg (raw walk trace) */
-		dev_info(cam->dev, "XAGA-WALK linked entity %s id=%d npads=%d\n",
-			 entity->name, entity->graph_obj.id, entity->num_pads);
+		dev_dbg(cam->dev, "XAGA-WALK linked entity %s id=%d npads=%d\n",
+			entity->name, entity->graph_obj.id, entity->num_pads);
 
 		target_sd = NULL;
 
@@ -7319,17 +7307,7 @@ int mtk_cam_ctx_stream_on(struct mtk_cam_ctx *ctx)
 			/* Sub sample */
 			if (mtk_cam_feature_is_subsample(feature_active))
 				subsample_enable(raw_dev);
-			/* Twin */
-			if (ctx->pipe->res_config.raw_num_used != 1) {
-				struct mtk_raw_device *raw_dev_slave =
-							get_slave_raw_dev(cam, ctx->pipe);
-				initialize(raw_dev_slave, 1);
-				if (ctx->pipe->res_config.raw_num_used == 3) {
-					struct mtk_raw_device *raw_dev_slave2 =
-						get_slave2_raw_dev(cam, ctx->pipe);
-					initialize(raw_dev_slave2, 1);
-				}
-			}
+			mtk_cam_configure_raw_slaves(ctx, true);
 		}
 
 		/* stagger mode - use sv to output data to DRAM - online mode */
@@ -7636,17 +7614,7 @@ int mtk_cam_ctx_stream_on(struct mtk_cam_ctx *ctx)
 			/* Sub sample */
 			if (mtk_cam_feature_is_subsample(feature_active))
 				subsample_enable(raw_dev);
-			/* Twin */
-			if (ctx->pipe->res_config.raw_num_used != 1) {
-				struct mtk_raw_device *raw_dev_slave =
-				get_slave_raw_dev(cam, ctx->pipe);
-				initialize(raw_dev_slave, 1);
-				if (ctx->pipe->res_config.raw_num_used == 3) {
-					struct mtk_raw_device *raw_dev_slave2 =
-						get_slave2_raw_dev(cam, ctx->pipe);
-					initialize(raw_dev_slave2, 1);
-				}
-			}
+			mtk_cam_configure_raw_slaves(ctx, true);
 		}
 	}
 	/* TODO */
@@ -7825,7 +7793,7 @@ int mtk_cam_ctx_stream_off(struct mtk_cam_ctx *ctx)
 {
 	struct mtk_cam_device *cam = ctx->cam;
 
-	pr_info("XAGA-HB stream_off enter ctx-%d\n", ctx->stream_id);
+	pr_debug("XAGA-HB stream_off enter ctx-%d\n", ctx->stream_id);
 	struct device *dev;
 	struct mtk_raw_device *raw_dev;
 	unsigned int i, enabled_sv = 0;
@@ -7936,17 +7904,7 @@ int mtk_cam_ctx_stream_off(struct mtk_cam_ctx *ctx)
 		} else {
 			stream_on(raw_dev, 0);
 		}
-		/* Twin */
-		if (ctx->pipe->res_config.raw_num_used != 1) {
-			struct mtk_raw_device *raw_dev_slave =
-						get_slave_raw_dev(cam, ctx->pipe);
-			stream_on(raw_dev_slave, 0);
-			if (ctx->pipe->res_config.raw_num_used == 3) {
-				struct mtk_raw_device *raw_dev_slave2 =
-					get_slave2_raw_dev(cam, ctx->pipe);
-				stream_on(raw_dev_slave2, 0);
-			}
-		}
+		mtk_cam_configure_raw_slaves(ctx, false);
 	}
 	for (i = 0 ; i < ctx->used_sv_num ; i++) {
 		ret = mtk_cam_sv_dev_stream_on(ctx, i, 0, 1);
