@@ -5474,17 +5474,10 @@ static int hci_read_sync_train_params_sync(struct hci_dev *hdev)
 		return 0;
 
 	ret = __hci_cmd_sync_status(hdev, HCI_OP_READ_SYNC_TRAIN_PARAMS,
-				  0, NULL, HCI_CMD_TIMEOUT);
-	/*
-	 * The MT6631/MT6895 connac gen2 firmware reports the Synchronization
-	 * Train feature bit but rejects this optional command, aborting the
-	 * whole HCI init sequence. Log and carry on.
-	 */
-	if (ret < 0) {
-		bt_dev_warn(hdev, "READ_SYNC_TRAIN_PARAMS not supported (%d)",
-			    ret);
-		ret = 0;
-	}
+				    0, NULL, HCI_CMD_TIMEOUT);
+	if (ret == -EBADRQC &&
+	    hci_test_quirk(hdev, HCI_QUIRK_BROKEN_READ_SYNC_TRAIN_PARAMS))
+		return 0;
 
 	return ret;
 }

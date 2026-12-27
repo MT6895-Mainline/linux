@@ -1658,6 +1658,8 @@ static int btmtk_cif_probe(struct platform_device *pdev)
 	SET_HCIDEV_DEV(g_sbdev->hdev, BTMTK_GET_DEV(cif_dev));
 	g_sbdev->hdev->setup = btmtk_btif_setup;
 	hci_set_quirk(g_sbdev->hdev, HCI_QUIRK_NON_PERSISTENT_SETUP);
+	if (of_machine_is_compatible("mediatek,mt6895"))
+		hci_set_quirk(g_sbdev->hdev, HCI_QUIRK_BROKEN_READ_SYNC_TRAIN_PARAMS);
 #endif
 
 	/* 3. Init power manager */

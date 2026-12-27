@@ -375,6 +375,11 @@ enum {
 	 */
 	HCI_QUIRK_BROKEN_READ_PAGE_SCAN_TYPE,
 
+	/* Some controllers advertise Synchronization Train support but
+	 * return Unknown HCI Command for Read Synchronization Train Parameters.
+	 */
+	HCI_QUIRK_BROKEN_READ_SYNC_TRAIN_PARAMS,
+
 	__HCI_NUM_QUIRKS,
 };
 
