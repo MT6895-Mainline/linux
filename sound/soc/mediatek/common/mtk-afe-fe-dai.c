@@ -15,10 +15,34 @@
 #include <sound/pcm_params.h>
 #include "mtk-afe-fe-dai.h"
 #include "mtk-base-afe.h"
+#include "mtk-afe-external.h"
+
+#if IS_ENABLED(CONFIG_MTK_AUDIODSP_SUPPORT)
+#include "adsp_helper.h"
+#endif
+
 
 #define AFE_BASE_END_OFFSET 8
+#define AFE_AGENT_SET_OFFSET 4
+#define AFE_AGENT_CLR_OFFSET 8
 
-static int mtk_regmap_update_bits(struct regmap *map, int reg,
+static bool is_semaphore_control_need(bool is_scp_sema_support)
+{
+	bool is_adsp_active = false;
+
+#if defined(CONFIG_MTK_AUDIODSP_SUPPORT)
+	is_adsp_active = is_adsp_feature_in_active();
+#endif
+
+	/* If is_scp_sema_support is true,
+	 * scp semaphore is to ensure AP/SCP/ADSP synchronization.
+	 * Otherwise, using adsp semaphore for synchronization
+	 * if adsp feature is active.
+	 */
+	return is_scp_sema_support | is_adsp_active;
+}
+
+int mtk_regmap_update_bits(struct regmap *map, int reg,
 			   unsigned int mask,
 			   unsigned int val, int shift)
 {
@@ -26,13 +50,16 @@ static int mtk_regmap_update_bits(struct regmap *map, int reg,
 		return 0;
 	return regmap_update_bits(map, reg, mask << shift, val << shift);
 }
+EXPORT_SYMBOL(mtk_regmap_update_bits);
 
-static int mtk_regmap_write(struct regmap *map, int reg, unsigned int val)
+int mtk_regmap_write(struct regmap *map, int reg, unsigned int val)
+
 {
 	if (reg < 0)
 		return 0;
 	return regmap_write(map, reg, val);
 }
+EXPORT_SYMBOL(mtk_regmap_write);
 
 int mtk_afe_fe_startup(struct snd_pcm_substream *substream,
 		       struct snd_soc_dai *dai)
@@ -131,7 +158,7 @@ int mtk_afe_fe_hw_params(struct snd_pcm_substream *substream,
 	unsigned int rate = params_rate(params);
 	snd_pcm_format_t format = params_format(params);
 
-	if (afe->request_dram_resource)
+	if (!memif->using_sram && afe->request_dram_resource)
 		afe->request_dram_resource(afe->dev);
 
 	dev_dbg(afe->dev, "%s(), %s, ch %d, rate %d, fmt %d, dma_addr %pad, dma_area %p, dma_bytes 0x%zx\n",
@@ -280,6 +307,7 @@ int mtk_afe_fe_prepare(struct snd_pcm_substream *substream,
 			mtk_memif_set_pbuf_size(afe, id, pbuf_size);
 		}
 	}
+
 	return 0;
 }
 EXPORT_SYMBOL_GPL(mtk_afe_fe_prepare);
@@ -372,33 +400,208 @@ int mtk_afe_resume(struct snd_soc_component *component)
 }
 EXPORT_SYMBOL_GPL(mtk_afe_resume);
 
-int mtk_memif_set_enable(struct mtk_base_afe *afe, int id)
+unsigned int is_afe_need_triggered(struct mtk_base_afe_memif *memif)
+{
+	/* memif and irq enable control of SCP and ADSP
+	 * features will be set in ADSP and SCP side.
+	 */
+
+	if (memif->use_adsp_share_mem ||
+	    memif->vow_barge_in_enable ||
+	    memif->scp_ultra_enable)
+		return false;
+
+	return true;
+}
+EXPORT_SYMBOL_GPL(is_afe_need_triggered);
+
+static int raw_mtk_memif_set_enable(struct mtk_base_afe *afe, int id)
 {
 	struct mtk_base_afe_memif *memif = &afe->memif[id];
+	int reg = 0;
 
 	if (memif->data->enable_shift < 0) {
 		dev_warn(afe->dev, "%s(), error, id %d, enable_shift < 0\n",
 			 __func__, id);
 		return 0;
 	}
-	return mtk_regmap_update_bits(afe->regmap, memif->data->enable_reg,
+
+	if (afe->is_memif_bit_banding)
+		reg = memif->data->enable_reg + AFE_AGENT_SET_OFFSET;
+	else
+		reg = memif->data->enable_reg;
+
+	return mtk_regmap_update_bits(afe->regmap, reg,
 				      1, 1, memif->data->enable_shift);
+}
+
+static int raw_mtk_memif_set_disable(struct mtk_base_afe *afe, int id)
+{
+	struct mtk_base_afe_memif *memif = &afe->memif[id];
+	int reg = 0;
+
+	if (memif->data->enable_shift < 0) {
+		dev_warn(afe->dev, "%s(), error, id %d, enable_shift < 0\n",
+			 __func__, id);
+		return 0;
+	}
+
+	if (afe->is_memif_bit_banding)
+		reg = memif->data->enable_reg + AFE_AGENT_CLR_OFFSET;
+	else
+		reg = memif->data->enable_reg;
+
+	/* In bit banding mechanism,
+	 * it sets 1 to corresponding bit for disabling memif.
+	 */
+	return mtk_regmap_update_bits(afe->regmap, reg,
+				      1, afe->is_memif_bit_banding,
+				      memif->data->enable_shift);
+}
+
+int mtk_memif_set_enable(struct mtk_base_afe *afe, int afe_id)
+{
+	int ret = 0;
+	int adsp_sem_ret = NOTIFY_STOP;
+	int get_sema_type = afe->is_scp_sema_support ?
+			    NOTIFIER_SCP_3WAY_SEMAPHORE_GET :
+			    NOTIFIER_ADSP_3WAY_SEMAPHORE_GET;
+	int release_sema_type = afe->is_scp_sema_support ?
+				NOTIFIER_SCP_3WAY_SEMAPHORE_RELEASE :
+				NOTIFIER_ADSP_3WAY_SEMAPHORE_RELEASE;
+	if (!afe)
+		return -ENODEV;
+
+	if (!is_semaphore_control_need(afe->is_scp_sema_support))
+		return raw_mtk_memif_set_enable(afe, afe_id);
+
+	if (afe->is_memif_bit_banding == 0) {
+		adsp_sem_ret =
+			notify_3way_semaphore_control(get_sema_type, NULL);
+		if (adsp_sem_ret != NOTIFY_STOP) {
+			pr_info("%s error, adsp_sem_ret[%d]\n", __func__, ret);
+			return -EBUSY;
+		}
+	}
+
+	ret = raw_mtk_memif_set_enable(afe, afe_id);
+
+	if (afe->is_memif_bit_banding == 0)
+		notify_3way_semaphore_control(release_sema_type, NULL);
+
+	return ret;
 }
 EXPORT_SYMBOL_GPL(mtk_memif_set_enable);
 
-int mtk_memif_set_disable(struct mtk_base_afe *afe, int id)
+int mtk_memif_set_disable(struct mtk_base_afe *afe, int afe_id)
 {
-	struct mtk_base_afe_memif *memif = &afe->memif[id];
+	int ret = 0;
+	int adsp_sem_ret = NOTIFY_STOP;
+	int get_sema_type = afe->is_scp_sema_support ?
+			    NOTIFIER_SCP_3WAY_SEMAPHORE_GET :
+			    NOTIFIER_ADSP_3WAY_SEMAPHORE_GET;
+	int release_sema_type = afe->is_scp_sema_support ?
+				NOTIFIER_SCP_3WAY_SEMAPHORE_RELEASE :
+				NOTIFIER_ADSP_3WAY_SEMAPHORE_RELEASE;
+	if (!afe)
+		return -ENODEV;
 
-	if (memif->data->enable_shift < 0) {
-		dev_warn(afe->dev, "%s(), error, id %d, enable_shift < 0\n",
-			 __func__, id);
-		return 0;
+	if (!is_semaphore_control_need(afe->is_scp_sema_support))
+		return raw_mtk_memif_set_disable(afe, afe_id);
+
+	if (afe->is_memif_bit_banding == 0) {
+		adsp_sem_ret =
+			notify_3way_semaphore_control(get_sema_type, NULL);
+		if (adsp_sem_ret != NOTIFY_STOP) {
+			pr_info("%s error, adsp_sem_ret[%d]\n", __func__, ret);
+			return -EBUSY;
+		}
 	}
-	return mtk_regmap_update_bits(afe->regmap, memif->data->enable_reg,
-				      1, 0, memif->data->enable_shift);
+
+	ret = raw_mtk_memif_set_disable(afe, afe_id);
+
+	if (afe->is_memif_bit_banding == 0)
+		notify_3way_semaphore_control(release_sema_type, NULL);
+
+	return ret;
 }
 EXPORT_SYMBOL_GPL(mtk_memif_set_disable);
+
+int mtk_irq_set_enable(struct mtk_base_afe *afe,
+		       const struct mtk_base_irq_data *irq_data,
+		       int afe_id)
+{
+	int ret = 0;
+	int adsp_sem_ret = NOTIFY_STOP;
+	int get_sema_type = afe->is_scp_sema_support ?
+			    NOTIFIER_SCP_3WAY_SEMAPHORE_GET :
+			    NOTIFIER_ADSP_3WAY_SEMAPHORE_GET;
+	int release_sema_type = afe->is_scp_sema_support ?
+				NOTIFIER_SCP_3WAY_SEMAPHORE_RELEASE :
+				NOTIFIER_ADSP_3WAY_SEMAPHORE_RELEASE;
+	if (!afe)
+		return -ENODEV;
+	if (!irq_data)
+		return -ENODEV;
+
+	if (!is_semaphore_control_need(afe->is_scp_sema_support))
+		return regmap_update_bits(afe->regmap, irq_data->irq_en_reg,
+					  1 << irq_data->irq_en_shift,
+					  1 << irq_data->irq_en_shift);
+
+	adsp_sem_ret =
+		notify_3way_semaphore_control(get_sema_type, NULL);
+	if (adsp_sem_ret != NOTIFY_STOP) {
+		pr_info("%s error, adsp_sem_ret[%d]\n", __func__, ret);
+		return -EBUSY;
+	}
+
+	regmap_update_bits(afe->regmap, irq_data->irq_en_reg,
+			   1 << irq_data->irq_en_shift,
+			   1 << irq_data->irq_en_shift);
+	notify_3way_semaphore_control(release_sema_type, NULL);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(mtk_irq_set_enable);
+
+int mtk_irq_set_disable(struct mtk_base_afe *afe,
+			const struct mtk_base_irq_data *irq_data,
+			int afe_id)
+{
+	int ret = 0;
+	int adsp_sem_ret = NOTIFY_STOP;
+	int get_sema_type = afe->is_scp_sema_support ?
+			    NOTIFIER_SCP_3WAY_SEMAPHORE_GET :
+			    NOTIFIER_ADSP_3WAY_SEMAPHORE_GET;
+	int release_sema_type = afe->is_scp_sema_support ?
+				NOTIFIER_SCP_3WAY_SEMAPHORE_RELEASE :
+				NOTIFIER_ADSP_3WAY_SEMAPHORE_RELEASE;
+	if (!afe)
+		return -EPERM;
+	if (!irq_data)
+		return -EPERM;
+
+	if (!is_semaphore_control_need(afe->is_scp_sema_support))
+		return regmap_update_bits(afe->regmap, irq_data->irq_en_reg,
+					  1 << irq_data->irq_en_shift,
+					  0 << irq_data->irq_en_shift);
+
+	adsp_sem_ret =
+		notify_3way_semaphore_control(get_sema_type, NULL);
+	if (adsp_sem_ret != NOTIFY_STOP) {
+		pr_info("%s error, adsp_sem_ret[%d]\n", __func__, ret);
+		return -EBUSY;
+	}
+
+	regmap_update_bits(afe->regmap, irq_data->irq_en_reg,
+			   1 << irq_data->irq_en_shift,
+			   0 << irq_data->irq_en_shift);
+	notify_3way_semaphore_control(release_sema_type, NULL);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(mtk_irq_set_disable);
 
 int mtk_memif_set_addr(struct mtk_base_afe *afe, int id,
 		       unsigned char *dma_area,
@@ -409,6 +612,19 @@ int mtk_memif_set_addr(struct mtk_base_afe *afe, int id,
 	int msb_at_bit33 = upper_32_bits(dma_addr) ? 1 : 0;
 	unsigned int phys_buf_addr = lower_32_bits(dma_addr);
 	unsigned int phys_buf_addr_upper_32 = upper_32_bits(dma_addr);
+	unsigned int value;
+
+	/* Only the bit-banded AFE needs to stop a live MEMIF here. */
+	if (afe->is_memif_bit_banding && memif->data->enable_shift >= 0 &&
+	    !regmap_read(afe->regmap, memif->data->enable_reg, &value) &&
+	    (value & BIT(memif->data->enable_shift))) {
+		mtk_memif_set_disable(afe, id);
+		pr_info("%s memif[%d] is enabled before set_addr, en:0x%x",
+			__func__, id, value);
+#if IS_ENABLED(CONFIG_MTK_AEE_FEATURE)
+		aee_kernel_exception("[Audio]", "Error: AFE memif enable before set_addr");
+#endif
+	}
 
 	memif->dma_area = dma_area;
 	memif->dma_addr = dma_addr;
@@ -502,14 +718,34 @@ static int mtk_memif_set_rate_fs(struct mtk_base_afe *afe,
 	return 0;
 }
 
+int mtk_memif_set_rate(struct mtk_base_afe *afe,
+		       int id, unsigned int rate)
+{
+	int fs = 0;
+
+	if (!afe->get_dai_fs) {
+		dev_err(afe->dev, "%s(), error, afe->get_dai_fs == NULL\n",
+			__func__);
+		return -EINVAL;
+	}
+
+	fs = afe->get_dai_fs(afe, id, rate);
+
+	if (fs < 0)
+		return -EINVAL;
+
+	return mtk_memif_set_rate_fs(afe, id, fs);
+
+}
+EXPORT_SYMBOL_GPL(mtk_memif_set_rate);
+
 int mtk_memif_set_rate_substream(struct snd_pcm_substream *substream,
 				 int id, unsigned int rate)
 {
-	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
+	struct snd_soc_pcm_runtime *rtd = substream->private_data;
 	struct snd_soc_component *component =
 		snd_soc_rtdcom_lookup(rtd, AFE_PCM_NAME);
 	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
-
 	int fs = 0;
 
 	if (!afe->memif_fs) {
@@ -533,6 +769,7 @@ int mtk_memif_set_format(struct mtk_base_afe *afe,
 	struct mtk_base_afe_memif *memif = &afe->memif[id];
 	int hd_audio = 0;
 	int hd_align = 0;
+	int ret = 0;
 
 	/* set hd mode */
 	switch (format) {
@@ -560,13 +797,20 @@ int mtk_memif_set_format(struct mtk_base_afe *afe,
 		break;
 	}
 
-	mtk_regmap_update_bits(afe->regmap, memif->data->hd_reg,
-			       0x3, hd_audio, memif->data->hd_shift);
+	ret = mtk_regmap_update_bits(afe->regmap, memif->data->hd_reg,
+				     0x3, hd_audio, memif->data->hd_shift);
+	if (ret)
+		dev_err(afe->dev, "%s() error set memif->data->hd_reg %d\n",
+			__func__, ret);
 
-	mtk_regmap_update_bits(afe->regmap, memif->data->hd_align_reg,
-			       0x1, hd_align, memif->data->hd_align_mshift);
+	ret = mtk_regmap_update_bits(afe->regmap, memif->data->hd_align_reg,
+				     0x1, hd_align,
+				     memif->data->hd_align_mshift);
+	if (ret)
+		dev_err(afe->dev, "%s() error set memif->data->hd_align_mshift %d\n",
+			__func__, ret);
 
-	return 0;
+	return ret;
 }
 EXPORT_SYMBOL_GPL(mtk_memif_set_format);
 

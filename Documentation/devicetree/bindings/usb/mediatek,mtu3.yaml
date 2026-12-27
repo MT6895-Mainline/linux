@@ -22,6 +22,7 @@ properties:
     items:
       - enum:
           - mediatek,mt2712-mtu3
+          - mediatek,mt6895-mtu3
           - mediatek,mt8173-mtu3
           - mediatek,mt8183-mtu3
           - mediatek,mt8186-mtu3
@@ -139,6 +140,13 @@ properties:
     description: Support role switch.
     type: boolean
 
+  mediatek,force-vbus:
+    type: boolean
+    description:
+      The controller lacks a direct VBUS sense input. Use the external
+      role switch to assert VBUS valid in device mode and clear it on
+      disconnect or a switch to host mode.
+
   role-switch-default-mode:
     enum: [host, peripheral]
     default: host
@@ -198,7 +206,7 @@ properties:
             2 - used by mt2712 etc, revision 2 with following IPM rule;
             101 - used by mt8183, specific 1.01;
             102 - used by mt8192, specific 1.02;
-            103 - used by mt8195, IP0, specific 1.03;
+            103 - used by mt6895 and mt8195 IP0, specific 1.03;
             105 - used by mt8195, IP2, specific 1.05;
             106 - used by mt8195, IP3, specific 1.06;
             107 - used by mt8196, IP0, specific 1.07;
@@ -229,6 +237,7 @@ patternProperties:
 dependencies:
   connector: [ usb-role-switch ]
   port: [ usb-role-switch ]
+  mediatek,force-vbus: [ usb-role-switch ]
   role-switch-default-mode: [ usb-role-switch ]
   wakeup-source: [ 'mediatek,syscon-wakeup' ]
 

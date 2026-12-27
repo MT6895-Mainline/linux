@@ -1,0 +1,2 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "../boot/dts/mediatek/mt6895-xiaomi-rubens.dts"

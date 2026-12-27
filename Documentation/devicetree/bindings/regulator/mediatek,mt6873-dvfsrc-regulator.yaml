@@ -18,14 +18,61 @@ properties:
     enum:
       - mediatek,mt6873-dvfsrc-regulator
       - mediatek,mt6893-dvfsrc-regulator
+      - mediatek,mt6895-dvfsrc-regulator
       - mediatek,mt8183-dvfsrc-regulator
       - mediatek,mt8192-dvfsrc-regulator
       - mediatek,mt8195-dvfsrc-regulator
       - mediatek,mt8196-dvfsrc-regulator
 
+  clocks:
+    minItems: 20
+    maxItems: 20
+    description: |
+      MT6895 multimedia muxes followed by the fixed-rate sources used by
+      its VCORE policy. The provider coordinates these clocks with VCORE.
+
+  clock-names:
+    items:
+      - const: disp0
+      - const: disp1
+      - const: mminfra
+      - const: venc
+      - const: vdec
+      - const: mdp0
+      - const: mdp1
+      - const: univpll-d6-d2
+      - const: univpll-d5-d2
+      - const: mainpll-d5
+      - const: univpll-d4
+      - const: mainpll-d5-d2
+      - const: mainpll-d4-d2
+      - const: mmpll-d4
+      - const: univpll-d4-d2
+      - const: mmpll-d6
+      - const: univpll-d6
+      - const: tvdpll
+      - const: imgpll-d2
+      - const: mmpll-d6-d2
+
   dvfsrc-vcore:
     description: DVFSRC-controlled SoC Vcore regulator
     $ref: regulator.yaml#
+    properties:
+      clocks:
+        description: |
+          Optional MT6895 accelerator coherency port mux and its additional
+          sources. The other two parents are shared with the multimedia
+          clocks on the regulator provider.
+        maxItems: 4
+      clock-names:
+        items:
+          - const: mcu-acp
+          - const: univpll-d4-d4
+          - const: univpll-d5
+          - const: mainpll-d4
+    dependencies:
+      clocks: [clock-names]
+      clock-names: [clocks]
     unevaluatedProperties: false
 
   dvfsrc-vscp:
@@ -41,5 +88,24 @@ anyOf:
       - dvfsrc-vcore
   - required:
       - dvfsrc-vscp
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          const: mediatek,mt6895-dvfsrc-regulator
+    then:
+      required:
+        - clocks
+        - clock-names
+        - dvfsrc-vcore
+    else:
+      properties:
+        clocks: false
+        clock-names: false
+        dvfsrc-vcore:
+          properties:
+            clocks: false
+            clock-names: false
 
 additionalProperties: false

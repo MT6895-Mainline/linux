@@ -11,6 +11,12 @@
 
 #include "mtk_vcodec_enc_drv.h"
 
+/* Upstream V4L2 has no HEIF fourcc; matches vendor V4L2_PIX_FMT_HEIF and the
+ * firmware caps entry 0x46494548. Single home for this macro: the protocol
+ * layer compares the same value via v4l2_fourcc('H', 'E', 'I', 'F').
+ */
+#define V4L2_PIX_FMT_HEIF v4l2_fourcc('H', 'E', 'I', 'F')
+
 /*
  * enum venc_yuv_fmt - The type of input yuv format
  * (VPU related: If you change the order, you must also update the VPU codes.)
@@ -18,22 +24,48 @@
  * @VENC_YUV_FORMAT_YV12: YV12 YUV format
  * @VENC_YUV_FORMAT_NV12: NV12 YUV format
  * @VENC_YUV_FORMAT_NV21: NV21 YUV format
+ * @VENC_YUV_FORMAT_MT10: Mediatek 10-bit tile block mode
+ * @VENC_YUV_FORMAT_P010: P010 10-bit YUV format
+ * @VENC_YUV_FORMAT_RGB: packed 32-bit RGB, sentinel only
+ *
+ * The firmware advertises packed RGB as a raw encoder input (its capability
+ * table lists BGR3/RBG3/AR24/BA24/BGR4/RBG4/BA30/RA30/AR30/AB30 with
+ * type=2), and converts RGB to YUV inside the encoder. The wire value in
+ * the venc_yuv_fmt space is not published by the vendor header this tree
+ * was derived from; it was found by scanning on hardware.
+ *
+ * Two packed orders are distinct codes, so the sentinel carries which one
+ * the client asked for and the VCP backend picks the matching firmware code.
  */
 enum venc_yuv_fmt {
 	VENC_YUV_FORMAT_I420 = 3,
 	VENC_YUV_FORMAT_YV12 = 5,
 	VENC_YUV_FORMAT_NV12 = 6,
 	VENC_YUV_FORMAT_NV21 = 7,
+	VENC_YUV_FORMAT_MT10 = 25,
+	VENC_YUV_FORMAT_P010 = 26,
+	/* Packed 32-bit RGB, memory order B,G,R,X (V4L2 "AR24"). */
+	VENC_YUV_FORMAT_RGB_BGRX = 0x100,
+	/* Packed 32-bit RGB, memory order A,R,G,B (V4L2 "BA24"). */
+	VENC_YUV_FORMAT_RGB_ARGB = 0x101,
+	/* Packed 32-bit RGB, memory order R,G,B,X (V4L2 "RGB4" = DRM XBGR8888).
+	 * This is what an Android RGBA_8888 compositor buffer carries when the
+	 * alpha byte is opaque, so it lets the encoder read the frame dma-buf
+	 * directly instead of converting it on the CPU.
+	 */
+	VENC_YUV_FORMAT_RGB_XBGR = 0x102,
 };
 
 /*
  * enum venc_start_opt - encode frame option used in venc_if_encode()
  * @VENC_START_OPT_ENCODE_SEQUENCE_HEADER: encode SPS/PPS for H264
  * @VENC_START_OPT_ENCODE_FRAME: encode normal frame
+ * @VENC_START_OPT_ENCODE_FRAME_FINAL: drain delayed firmware output
  */
 enum venc_start_opt {
 	VENC_START_OPT_ENCODE_SEQUENCE_HEADER,
 	VENC_START_OPT_ENCODE_FRAME,
+	VENC_START_OPT_ENCODE_FRAME_FINAL,
 };
 
 /*
@@ -86,9 +118,17 @@ struct venc_enc_param {
 	unsigned int buf_width;
 	unsigned int buf_height;
 	unsigned int frm_rate;
+	/* Vendor operation rate: the workload/rate hint the firmware schedules
+	 * for. It is independent of frm_rate, which is the parameter this
+	 * firmware wedges on at >= 120 fps.
+	 */
+	unsigned int operation_rate;
 	unsigned int intra_period;
 	unsigned int bitrate;
+	unsigned int bitrate_mode;
+	unsigned int num_b_frame;
 	unsigned int gop_size;
+	unsigned int heif_grid_size;
 };
 
 /**
@@ -120,10 +160,12 @@ struct venc_frm_buf {
 struct venc_done_result {
 	unsigned int bs_size;
 	bool is_key_frm;
+	bool async;
 };
 
 extern const struct venc_common_if venc_h264_if;
 extern const struct venc_common_if venc_vp8_if;
+extern const struct venc_common_if venc_vcp_encoder_if;
 
 /*
  * venc_if_init - Create the driver handle
@@ -165,5 +207,7 @@ int venc_if_encode(struct mtk_vcodec_enc_ctx *ctx,
 		   struct venc_frm_buf *frm_buf,
 		   struct mtk_vcodec_mem *bs_buf,
 		   struct venc_done_result *result);
+
+void venc_vcp_encoder_buffers_ready(struct mtk_vcodec_enc_dev *dev);
 
 #endif /* _VENC_DRV_IF_H_ */

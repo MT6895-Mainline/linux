@@ -430,6 +430,16 @@ config REGULATOR_FAN53555
 	  input voltage supply of 2.5V to 5.5V. The output voltage is
 	  programmed through an I2C interface.
 
+config REGULATOR_FAN53870
+	tristate "Fairchild FAN53870 Regulator"
+	depends on I2C && (OF || COMPILE_TEST)
+	select REGMAP_I2C
+	help
+	  This driver supports Fairchild (ON Semiconductor) FAN53870
+	  regulator. The regulator is a programmable power management IC
+	  (PMIC), it is controlled by I2C and provides one BUCK, one BOOST
+	  and four LDO outputs.
+
 config REGULATOR_FAN53880
 	tristate "Fairchild FAN53880 Regulator"
 	depends on I2C && OF
@@ -994,6 +1004,12 @@ config REGULATOR_MT6363
 	  MT6363 SPMI PMIC.
 	  This driver supports the control of different power rails of device
 	  through regulator interface.
+
+config REGULATOR_MT6368
+	tristate "MediaTek MT6368 PMIC Regulator"
+	depends on REGMAP && OF
+	help
+	  Say Y here to enable MT6368 PMIC regulator support.
 
 config REGULATOR_MT6370
 	tristate "MT6370 SubPMIC Regulator"

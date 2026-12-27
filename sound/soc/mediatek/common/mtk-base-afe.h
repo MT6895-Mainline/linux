@@ -12,7 +12,6 @@
 #include <linux/soc/mediatek/mtk_sip_svc.h>
 
 #define MTK_STREAM_NUM (SNDRV_PCM_STREAM_LAST + 1)
-#define MTK_SIP_AUDIO_CONTROL MTK_SIP_SMC_CMD(0x517)
 
 /* SMC CALL Operations */
 enum mtk_audio_smc_call_op {
@@ -87,9 +86,15 @@ struct mtk_base_irq_data {
 	int irq_clr_reg;
 	int irq_clr_shift;
 	int irq_status_shift;
+	int irq_ap_en_reg;
+	int irq_ap_en_shift;
+	int irq_scp_en_reg;
+	int irq_scp_en_shift;
 };
 
+struct dentry;
 struct device;
+struct iov_iter;
 struct list_head;
 struct mtk_base_afe_memif;
 struct mtk_base_afe_irq;
@@ -98,6 +103,9 @@ struct regmap;
 struct snd_pcm_substream;
 struct snd_soc_dai;
 
+typedef int (*mtk_sp_copy_f)(struct snd_pcm_substream *substream,
+				 int channel, unsigned long hwoff,
+				 struct iov_iter *iter, unsigned long bytes);
 struct mtk_base_afe {
 	void __iomem *base_addr;
 	struct device *dev;
@@ -119,6 +127,14 @@ struct mtk_base_afe {
 	int memif_32bit_supported;
 	bool preallocate_buffers;
 
+	/* using scp semaphore to protect reg access */
+	int is_scp_sema_support;
+
+	/* Bit banding of memif use AFE_AGEN_ON_SET/CLR
+	 * to control memif enable bit.
+	 */
+	int is_memif_bit_banding;
+
 	struct list_head sub_dais;
 	struct snd_soc_dai_driver *dai_drivers;
 	unsigned int num_dai_drivers;
@@ -132,10 +148,19 @@ struct mtk_base_afe {
 			  int dai_id, unsigned int rate);
 	int (*get_memif_pbuf_size)(struct snd_pcm_substream *substream);
 
+	void *sram;
 	int (*request_dram_resource)(struct device *dev);
 	int (*release_dram_resource)(struct device *dev);
 
+	struct dentry *debugfs;
+	const struct mtk_afe_debug_cmd *debug_cmds;
+
 	void *platform_priv;
+
+	int (*copy)(struct snd_pcm_substream *substream,
+		    int channel, unsigned long hwoff,
+		    struct iov_iter *iter, unsigned long bytes,
+		    mtk_sp_copy_f sp_copy);
 };
 
 struct mtk_base_afe_memif {
@@ -145,9 +170,18 @@ struct mtk_base_afe_memif {
 	const struct mtk_base_memif_data *data;
 	int irq_usage;
 	int const_irq;
+
+	int using_sram;
+	int use_dram_only;
 	unsigned char *dma_area;
 	dma_addr_t dma_addr;
 	size_t dma_bytes;
+	int use_adsp_share_mem;
+	bool ack_enable;
+	int (*ack)(struct snd_pcm_substream *substream);
+	int use_mmap_share_mem;  // 1: dl, 2: ul
+	bool vow_barge_in_enable;
+	bool scp_ultra_enable;
 };
 
 struct mtk_base_afe_irq {

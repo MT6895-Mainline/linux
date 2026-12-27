@@ -80,6 +80,7 @@ obj-$(CONFIG_COMPAT_VDSO)		+= vdso32-wrap.o
 $(obj)/vdso-wrap.o: $(obj)/vdso/vdso.so
 $(obj)/vdso32-wrap.o: $(obj)/vdso32/vdso.so
 
+
 obj-y					+= probes/
 obj-y					+= head.o
 always-$(KBUILD_BUILTIN)		+= vmlinux.lds
@@ -90,3 +91,11 @@ endif
 
 # for cleaning
 subdir- += vdso vdso32
+
+board-wrapper := $(if $(CONFIG_XIAOMI_RUBENS),rubens-dtb,xaga-dtb)
+obj-y += $(board-wrapper).o
+# Build a private copy via the standard DTC rules, including DTS dependencies.
+# This also keeps parallel Image and dtbs builds from writing the same file.
+board-dtb := $(if $(CONFIG_XIAOMI_RUBENS),rubens-board,xaga-board).dtb
+targets += $(board-dtb)
+$(obj)/$(board-wrapper).o: $(obj)/$(board-dtb)

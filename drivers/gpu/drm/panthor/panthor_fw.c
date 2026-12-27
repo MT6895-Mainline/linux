@@ -11,8 +11,10 @@
 #include <linux/iopoll.h>
 #include <linux/iosys-map.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/soc/mediatek/mt6895_gpueb.h>
 
 #include <drm/drm_drv.h>
 #include <drm/drm_managed.h>
@@ -649,12 +651,9 @@ static int panthor_fw_load_section_entry(struct panthor_device *ptdev,
 		if (!(hdr.flags & CSF_FW_BINARY_IFACE_ENTRY_EX))
 			vm_map_flags |= DRM_PANTHOR_VM_BIND_OP_MAP_NOEXEC;
 
-		/* TODO: CSF_FW_BINARY_IFACE_ENTRY_CACHE_MODE_*_COHERENT are mapped to
-		 * non-cacheable for now. We might want to introduce a new
-		 * IOMMU_xxx flag (or abuse IOMMU_MMIO, which maps to device
-		 * memory and is currently not used by our driver) for
-		 * AS_MEMATTR_AARCH64_SHARED memory, so we can take benefit
-		 * of IO-coherent systems.
+		/* Both *_COHERENT modes must bypass GPU caches on ACE-Lite.
+		 * mair_to_memattr() maps MAP_UNCACHED as SHARED on ACE-Lite
+		 * and as non-cacheable on non-coherent systems.
 		 */
 		if (cache_mode != CSF_FW_BINARY_IFACE_ENTRY_CACHE_MODE_CACHED)
 			vm_map_flags |= DRM_PANTHOR_VM_BIND_OP_MAP_UNCACHED;
@@ -1137,6 +1136,20 @@ static int panthor_fw_start(struct panthor_device *ptdev)
 	ptdev->fw->booted = false;
 	panthor_irq_enable_events(&ptdev->fw->irq, ~0);
 	panthor_irq_resume(&ptdev->fw->irq);
+
+#if IS_REACHABLE(CONFIG_MTK_GPUEB)
+	if (of_machine_is_compatible("mediatek,mt6895") &&
+	    mt6895_gpueb_available()) {
+		int ret = mt6895_gpueb_power_on();
+
+		if (ret) {
+			drm_err(&ptdev->base,
+				"Failed to request GPUEB GPU power-on: %d\n", ret);
+			return ret;
+		}
+	}
+#endif
+
 	gpu_write(fw->iomem, MCU_CONTROL, MCU_CONTROL_AUTO);
 
 	if (!wait_event_timeout(ptdev->fw->req_waitqueue,

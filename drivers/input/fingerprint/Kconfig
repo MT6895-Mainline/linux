@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Fingerprint sensor drivers.
+#
+
+menu "Fingerprint sensors"
+
+config FPC1022_TEE
+	tristate "FPC1022/FPC1540 fingerprint sensor (Microtrust TEEI)"
+	depends on INPUT
+	depends on SPI
+	depends on MICROTRUST_TEE_SUPPORT || COMPILE_TEST
+	help
+	  Platform glue for the Fingerprint Cards FPC1540/FPC15xx capacitive
+	  fingerprint sensor used on the xaga family (Redmi Note 11T Pro /
+	  11T Pro+ / POCO X4 GT / Redmi K50i, MT6895).
+
+	  The sensor itself is driven by the FPC trustlet running in the
+	  Microtrust TEE, reached from userspace through /dev/teei_fp; this
+	  driver only owns the 1.8 V rail, the reset and IRQ lines, the HWID
+	  identification over SPI and the sysfs contract the vendor HAL polls.
+
+	  To compile this driver as a module, choose M here: the module will be
+	  called fpc1022_tee.
+
+endmenu

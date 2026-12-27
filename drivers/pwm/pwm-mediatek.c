@@ -38,11 +38,16 @@
 #define PWM_CK_26M_SEL_V3	0x74
 #define PWM_CK_26M_SEL		0x210
 
+/* Two common gates followed by one feedback clock per output. */
+#define PWM_NUM_BUS_CLKS	2
+
 struct pwm_mediatek_of_data {
 	unsigned int num_pwms;
+	bool all_clks_on;
 	bool clksel_fixup;
 	bool pwm45_fixup;
 	u16 pwm_ck_26m_sel_reg;
+	u8 wave_num_reg;
 	unsigned int chanreg_base;
 	unsigned int chanreg_width;
 };
@@ -50,20 +55,19 @@ struct pwm_mediatek_of_data {
 /**
  * struct pwm_mediatek_chip - struct representing PWM chip
  * @regs: base address of PWM chip
- * @clk_top: the top clock generator
- * @clk_main: the clock used by PWM core
  * @soc: pointer to chip's platform data
- * @clk_pwms: the clock and clkrate used by each PWM channel
+ * @num_shared_clks: clocks needed even for global register access
+ * @running: channels holding clock references between register accesses
+ * @rates: cached rate of each PWM channel
+ * @clks: top, main, then one clock per PWM channel
  */
 struct pwm_mediatek_chip {
 	void __iomem *regs;
-	struct clk *clk_top;
-	struct clk *clk_main;
 	const struct pwm_mediatek_of_data *soc;
-	struct {
-		struct clk *clk;
-		unsigned long rate;
-	} clk_pwms[];
+	unsigned int num_shared_clks;
+	unsigned long running;
+	unsigned long *rates;
+	struct clk_bulk_data clks[];
 };
 
 static inline struct pwm_mediatek_chip *
@@ -72,55 +76,44 @@ to_pwm_mediatek_chip(struct pwm_chip *chip)
 	return pwmchip_get_drvdata(chip);
 }
 
-static int pwm_mediatek_clk_enable(struct pwm_mediatek_chip *pc,
-				   unsigned int hwpwm)
-{
-	int ret;
-
-	ret = clk_prepare_enable(pc->clk_top);
-	if (ret < 0)
-		return ret;
-
-	ret = clk_prepare_enable(pc->clk_main);
-	if (ret < 0)
-		goto disable_clk_top;
-
-	ret = clk_prepare_enable(pc->clk_pwms[hwpwm].clk);
-	if (ret < 0)
-		goto disable_clk_main;
-
-	if (!pc->clk_pwms[hwpwm].rate) {
-		pc->clk_pwms[hwpwm].rate = clk_get_rate(pc->clk_pwms[hwpwm].clk);
-
-		/*
-		 * With the clk running with not more than 1 GHz the
-		 * calculations in .apply() won't overflow.
-		 */
-		if (!pc->clk_pwms[hwpwm].rate ||
-		    pc->clk_pwms[hwpwm].rate > 1000000000) {
-			ret = -EINVAL;
-			goto disable_clk_hwpwm;
-		}
-	}
-
-	return 0;
-
-disable_clk_hwpwm:
-	clk_disable_unprepare(pc->clk_pwms[hwpwm].clk);
-disable_clk_main:
-	clk_disable_unprepare(pc->clk_main);
-disable_clk_top:
-	clk_disable_unprepare(pc->clk_top);
-
-	return ret;
-}
-
 static void pwm_mediatek_clk_disable(struct pwm_mediatek_chip *pc,
 				     unsigned int hwpwm)
 {
-	clk_disable_unprepare(pc->clk_pwms[hwpwm].clk);
-	clk_disable_unprepare(pc->clk_main);
-	clk_disable_unprepare(pc->clk_top);
+	if (!pc->soc->all_clks_on)
+		clk_disable_unprepare(pc->clks[PWM_NUM_BUS_CLKS + hwpwm].clk);
+	clk_bulk_disable_unprepare(pc->num_shared_clks, pc->clks);
+}
+
+static int pwm_mediatek_clk_enable(struct pwm_mediatek_chip *pc,
+				   unsigned int hwpwm)
+{
+	struct clk *clk = pc->clks[PWM_NUM_BUS_CLKS + hwpwm].clk;
+	int ret;
+
+	ret = clk_bulk_prepare_enable(pc->num_shared_clks, pc->clks);
+	if (ret)
+		return ret;
+
+	if (!pc->soc->all_clks_on) {
+		ret = clk_prepare_enable(clk);
+		if (ret) {
+			clk_bulk_disable_unprepare(pc->num_shared_clks, pc->clks);
+			return ret;
+		}
+	}
+
+	if (!pc->rates[hwpwm]) {
+		unsigned long rate = clk_get_rate(clk);
+
+		/* Bound the clock rate used in waveform calculations. */
+		if (!rate || rate > NSEC_PER_SEC) {
+			pwm_mediatek_clk_disable(pc, hwpwm);
+			return -EINVAL;
+		}
+		pc->rates[hwpwm] = rate;
+	}
+
+	return 0;
 }
 
 static inline void pwm_mediatek_writel(struct pwm_mediatek_chip *chip,
@@ -163,21 +156,14 @@ static int pwm_mediatek_round_waveform_tohw(struct pwm_chip *chip, struct pwm_de
 		return 0;
 	}
 
-	if (!pc->clk_pwms[pwm->hwpwm].rate) {
-		struct clk *clk = pc->clk_pwms[pwm->hwpwm].clk;
-
-		ret = clk_prepare_enable(clk);
+	if (!pc->rates[pwm->hwpwm]) {
+		ret = pwm_mediatek_clk_enable(pc, pwm->hwpwm);
 		if (ret)
 			return ret;
-
-		pc->clk_pwms[pwm->hwpwm].rate = clk_get_rate(clk);
-
-		clk_disable_unprepare(clk);
+		pwm_mediatek_clk_disable(pc, pwm->hwpwm);
 	}
 
-	clk_rate = pc->clk_pwms[pwm->hwpwm].rate;
-	if (clk_rate == 0 || clk_rate > 1000000000)
-		return -EINVAL;
+	clk_rate = pc->rates[pwm->hwpwm];
 
 	cnt_period = mul_u64_u64_div_u64(wf->period_length_ns, clk_rate, NSEC_PER_SEC);
 	if (cnt_period == 0) {
@@ -236,7 +222,7 @@ static int pwm_mediatek_round_waveform_fromhw(struct pwm_chip *chip, struct pwm_
 	 * When _wfhw was populated, the clock was on, so .rate is
 	 * already set appropriately.
 	 */
-	clk_rate = pc->clk_pwms[pwm->hwpwm].rate;
+	clk_rate = pc->rates[pwm->hwpwm];
 
 	if (wfhw->enable) {
 		clkdiv = FIELD_GET(PWMCON_CLKDIV, wfhw->con);
@@ -351,19 +337,6 @@ static int pwm_mediatek_write_waveform(struct pwm_chip *chip,
 			reg_thres = PWM45THRES_FIXUP;
 		}
 
-		if (!(ctrl & BIT(pwm->hwpwm))) {
-			/*
-			 * The clks are already on, just increasing the usage
-			 * counter doesn't fail.
-			 */
-			ret = pwm_mediatek_clk_enable(pc, pwm->hwpwm);
-			if (unlikely(ret < 0))
-				goto out;
-
-			ctrl |= BIT(pwm->hwpwm);
-			writel(ctrl, pc->regs);
-		}
-
 		/* Make sure we use the bus clock and not the 26MHz clock */
 		if (pc->soc->pwm_ck_26m_sel_reg)
 			writel(0, pc->regs + pc->soc->pwm_ck_26m_sel_reg);
@@ -373,18 +346,26 @@ static int pwm_mediatek_write_waveform(struct pwm_chip *chip,
 			con_val |= PWMCON_CLKSEL;
 
 		pwm_mediatek_writel(pc, pwm->hwpwm, PWMCON, con_val);
+		if (pc->soc->wave_num_reg) {
+			/* Discard any finite burst or guard time left by firmware. */
+			pwm_mediatek_writel(pc, pwm->hwpwm, PWMGDUR, 0);
+			pwm_mediatek_writel(pc, pwm->hwpwm, pc->soc->wave_num_reg, 0);
+		}
 		pwm_mediatek_writel(pc, pwm->hwpwm, reg_width, wfhw->width);
 		pwm_mediatek_writel(pc, pwm->hwpwm, reg_thres, wfhw->thres);
-	} else {
-		if (ctrl & BIT(pwm->hwpwm)) {
-			ctrl &= ~BIT(pwm->hwpwm);
-			writel(ctrl, pc->regs);
+		if (!(ctrl & BIT(pwm->hwpwm)))
+			writel(ctrl | BIT(pwm->hwpwm), pc->regs);
 
+		/* Retain the access clocks until this output is disabled. */
+		if (!test_and_set_bit(pwm->hwpwm, &pc->running))
+			return 0;
+	} else {
+		if (ctrl & BIT(pwm->hwpwm))
+			writel(ctrl & ~BIT(pwm->hwpwm), pc->regs);
+		if (test_and_clear_bit(pwm->hwpwm, &pc->running))
 			pwm_mediatek_clk_disable(pc, pwm->hwpwm);
-		}
 	}
 
-out:
 	pwm_mediatek_clk_disable(pc, pwm->hwpwm);
 
 	return ret;
@@ -398,45 +379,46 @@ static const struct pwm_ops pwm_mediatek_ops = {
 	.write_waveform = pwm_mediatek_write_waveform,
 };
 
+static void pwm_mediatek_release_used_clks(void *data)
+{
+	struct pwm_mediatek_chip *pc = data;
+	unsigned int hwpwm;
+
+	for_each_set_bit(hwpwm, &pc->running, pc->soc->num_pwms)
+		pwm_mediatek_clk_disable(pc, hwpwm);
+}
+
 static int pwm_mediatek_init_used_clks(struct pwm_mediatek_chip *pc)
 {
 	const struct pwm_mediatek_of_data *soc = pc->soc;
 	unsigned int hwpwm;
-	u32 enabled, handled = 0;
+	unsigned long enabled;
 	int ret;
 
-	ret = clk_prepare_enable(pc->clk_top);
+	ret = clk_bulk_prepare_enable(pc->num_shared_clks, pc->clks);
 	if (ret)
 		return ret;
 
-	ret = clk_prepare_enable(pc->clk_main);
-	if (ret)
-		goto err_enable_main;
-
-	enabled = readl(pc->regs) & GENMASK(soc->num_pwms - 1, 0);
-
-	while (enabled & ~handled) {
-		hwpwm = ilog2(enabled & ~handled);
-
-		ret = pwm_mediatek_clk_enable(pc, hwpwm);
-		if (ret) {
-			while (handled) {
-				hwpwm = ilog2(handled);
-
-				pwm_mediatek_clk_disable(pc, hwpwm);
-				handled &= ~BIT(hwpwm);
+	/* An orphaned MT6895 gate can enable successfully with no input clock. */
+	if (soc->all_clks_on) {
+		for (unsigned int i = 0; i < pc->num_shared_clks; i++) {
+			if (!clk_get_rate(pc->clks[i].clk)) {
+				ret = -EPROBE_DEFER;
+				goto out;
 			}
-
-			break;
 		}
-
-		handled |= BIT(hwpwm);
 	}
 
-	clk_disable_unprepare(pc->clk_main);
-err_enable_main:
+	enabled = readl(pc->regs);
+	for_each_set_bit(hwpwm, &enabled, soc->num_pwms) {
+		ret = pwm_mediatek_clk_enable(pc, hwpwm);
+		if (ret)
+			break;
+		set_bit(hwpwm, &pc->running);
+	}
 
-	clk_disable_unprepare(pc->clk_top);
+out:
+	clk_bulk_disable_unprepare(pc->num_shared_clks, pc->clks);
 
 	return ret;
 }
@@ -446,48 +428,59 @@ static int pwm_mediatek_probe(struct platform_device *pdev)
 	struct pwm_chip *chip;
 	struct pwm_mediatek_chip *pc;
 	const struct pwm_mediatek_of_data *soc;
-	unsigned int i;
+	struct resource *res;
+	unsigned int i, nclks, last_reg;
 	int ret;
 
 	soc = of_device_get_match_data(&pdev->dev);
 
+	nclks = PWM_NUM_BUS_CLKS + soc->num_pwms;
 	chip = devm_pwmchip_alloc(&pdev->dev, soc->num_pwms,
-				  struct_size(pc, clk_pwms, soc->num_pwms));
+				  struct_size(pc, clks, nclks));
 	if (IS_ERR(chip))
 		return PTR_ERR(chip);
 	pc = to_pwm_mediatek_chip(chip);
 
 	pc->soc = soc;
 
-	pc->regs = devm_platform_ioremap_resource(pdev, 0);
+	pc->regs = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
 	if (IS_ERR(pc->regs))
 		return PTR_ERR(pc->regs);
 
-	pc->clk_top = devm_clk_get(&pdev->dev, "top");
-	if (IS_ERR(pc->clk_top))
-		return dev_err_probe(&pdev->dev, PTR_ERR(pc->clk_top),
-				     "Failed to get top clock\n");
+	last_reg = soc->chanreg_base + (soc->num_pwms - 1) * soc->chanreg_width +
+		   (soc->pwm45_fixup ? PWM45THRES_FIXUP : PWMTHRES);
+	last_reg = max_t(unsigned int, last_reg, soc->pwm_ck_26m_sel_reg);
+	if (resource_size(res) < last_reg + sizeof(u32))
+		return dev_err_probe(&pdev->dev, -EINVAL, "PWM register resource too small\n");
 
-	pc->clk_main = devm_clk_get(&pdev->dev, "main");
-	if (IS_ERR(pc->clk_main))
-		return dev_err_probe(&pdev->dev, PTR_ERR(pc->clk_main),
-				     "Failed to get main clock\n");
+	pc->rates = devm_kcalloc(&pdev->dev, soc->num_pwms, sizeof(*pc->rates), GFP_KERNEL);
+	if (!pc->rates)
+		return -ENOMEM;
 
-	for (i = 0; i < soc->num_pwms; i++) {
-		char name[8];
+	pc->num_shared_clks = soc->all_clks_on ? nclks : PWM_NUM_BUS_CLKS;
+	pc->clks[0].id = "top";
+	pc->clks[1].id = "main";
+	for (i = PWM_NUM_BUS_CLKS; i < nclks; i++) {
+		pc->clks[i].id = devm_kasprintf(&pdev->dev, GFP_KERNEL, "pwm%u",
+						i - PWM_NUM_BUS_CLKS + 1);
+		if (!pc->clks[i].id)
+			return -ENOMEM;
+	}
 
-		snprintf(name, sizeof(name), "pwm%d", i + 1);
+	ret = devm_clk_bulk_get(&pdev->dev, nclks, pc->clks);
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret, "Failed to get PWM clocks\n");
 
-		pc->clk_pwms[i].clk = devm_clk_get(&pdev->dev, name);
-		if (IS_ERR(pc->clk_pwms[i].clk))
-			return dev_err_probe(&pdev->dev, PTR_ERR(pc->clk_pwms[i].clk),
-					     "Failed to get %s clock\n", name);
-
-		ret = devm_clk_rate_exclusive_get(&pdev->dev, pc->clk_pwms[i].clk);
+	for (i = PWM_NUM_BUS_CLKS; i < nclks; i++) {
+		ret = devm_clk_rate_exclusive_get(&pdev->dev, pc->clks[i].clk);
 		if (ret)
 			return dev_err_probe(&pdev->dev, ret,
-					     "Failed to lock clock rate for %s\n", name);
+					     "Failed to lock clock rate for %s\n", pc->clks[i].id);
 	}
+
+	ret = devm_add_action_or_reset(&pdev->dev, pwm_mediatek_release_used_clks, pc);
+	if (ret)
+		return ret;
 
 	ret = pwm_mediatek_init_used_clks(pc);
 	if (ret)
@@ -515,6 +508,15 @@ static const struct pwm_mediatek_of_data mt6795_pwm_data = {
 	.clksel_fixup = false,
 	.pwm45_fixup = false,
 	.chanreg_base = 0x10,
+	.chanreg_width = 0x40,
+};
+
+/* V2 selects the block clock in PERICFG_AO and gates all four FBCLKs together. */
+static const struct pwm_mediatek_of_data mt6895_pwm_data = {
+	.num_pwms = 4,
+	.all_clks_on = true,
+	.wave_num_reg = PWMWAVENUM,
+	.chanreg_base = 0x80,
 	.chanreg_width = 0x40,
 };
 
@@ -616,6 +618,7 @@ static const struct pwm_mediatek_of_data mt6991_pwm_data = {
 static const struct of_device_id pwm_mediatek_of_match[] = {
 	{ .compatible = "mediatek,mt2712-pwm", .data = &mt2712_pwm_data },
 	{ .compatible = "mediatek,mt6795-pwm", .data = &mt6795_pwm_data },
+	{ .compatible = "mediatek,mt6895-pwm", .data = &mt6895_pwm_data },
 	{ .compatible = "mediatek,mt6991-pwm", .data = &mt6991_pwm_data },
 	{ .compatible = "mediatek,mt7622-pwm", .data = &mt7622_pwm_data },
 	{ .compatible = "mediatek,mt7623-pwm", .data = &mt7623_pwm_data },

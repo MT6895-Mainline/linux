@@ -72,3 +72,11 @@ obj-y				+= amd-sbi/
 obj-$(CONFIG_MISC_RP1)		+= rp1/
 obj-$(CONFIG_INTEL_SSEI)	+= issei/
 obj-$(CONFIG_TC9564_PCI)	+= tc9564-pci.o
+obj-$(CONFIG_XAGA_MARKER_WRITER)	+= xaga-marker-writer.o
+obj-$(CONFIG_RUBENS_EARLYLOG)		+= rubens-earlylog.o
+obj-$(CONFIG_XIAOMI_SIMTRAY)		+= simtray.o
+
+obj-$(CONFIG_XAGA_PLATFORM_PROFILE)	+= xaga-platform-profile.o
+obj-$(CONFIG_MTK_CMDQ_MBOX_EXT)	+= mediatek/
+obj-$(CONFIG_MTK_COMBO)		+= mediatek/
+obj-$(CONFIG_MTK_APUSYS_MT6895)	+= mediatek/

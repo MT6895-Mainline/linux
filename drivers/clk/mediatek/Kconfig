@@ -1085,6 +1085,49 @@ config COMMON_CLK_MT8196_VENCSYS
 	help
 	  This driver supports MediaTek MT8196 vencsys clocks.
 
+config COMMON_CLK_MT6895
+	bool "Clock driver for MediaTek MT6895"
+	depends on ARM64 || COMPILE_TEST
+	select COMMON_CLK_MEDIATEK
+	default ARCH_MEDIATEK
+	help
+	  This driver supports MediaTek MT6895 basic clocks.
+
+config COMMON_CLK_MT6895_BUS
+	bool "Clock driver for MT6895 infracfg AO gates"
+	depends on COMMON_CLK_MT6895
+
+config COMMON_CLK_MT6895_MFGCFG
+	tristate "Clock driver for MediaTek MT6895 mfgcfg"
+	depends on COMMON_CLK_MT6895
+	default COMMON_CLK_MT6895
+	help
+	  This driver supports MediaTek MT6895 mfgcfg (GPU) clocks.
+
+config COMMON_CLK_MT6895_MMSYS
+	tristate "Clock driver for MediaTek MT6895 mmsys"
+	depends on COMMON_CLK_MT6895
+	default COMMON_CLK_MT6895
+	help
+	  This driver supports MediaTek MT6895 mmsys0/1 (multimedia) clocks.
+
+config COMMON_CLK_MT6895_PERI_AO
+	bool "Clock driver for MediaTek MT6895 pericfg_ao"
+	depends on COMMON_CLK_MT6895
+	default COMMON_CLK_MT6895
+	help
+	  Provide the BTIF and APDMA gates for the internal Bluetooth
+	  transport and the bus and feedback clocks for the PWM controller.
+
+config COMMON_CLK_MT6895_AFE
+	tristate "Clock driver for MediaTek MT6895 audio (AFE) gates"
+	depends on COMMON_CLK_MT6895
+	default COMMON_CLK_MT6895
+	help
+	  This driver supports the MediaTek MT6895 AUDIO_TOP_CON0/1/2 clock
+	  gates ("mediatek,mt6895-afe" provider node), consumed by the
+	  MT6895 ASoC AFE driver.
+
 config COMMON_CLK_MT8365
 	tristate "Clock driver for MediaTek MT8365"
 	depends on ARCH_MEDIATEK || COMPILE_TEST

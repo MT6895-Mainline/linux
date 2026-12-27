@@ -287,10 +287,8 @@ struct panthor_fw_cs_iface {
 	 * Needed so we can update the req field concurrently from the interrupt
 	 * handler and the scheduler logic.
 	 *
-	 * TODO: Ideally we'd want to use a cmpxchg() to update the req, but FW
-	 * interface sections are mapped uncached/write-combined right now, and
-	 * using cmpxchg() on such mappings leads to SError faults. Revisit when
-	 * we have 'SHARED' GPU mappings hooked up.
+	 * Non-coherent systems map the interface write-combined, where
+	 * using cmpxchg() to update req can cause an SError.
 	 */
 	spinlock_t lock;
 
@@ -331,10 +329,8 @@ struct panthor_fw_csg_iface {
 	 * Needed so we can update the req field concurrently from the interrupt
 	 * handler and the scheduler logic.
 	 *
-	 * TODO: Ideally we'd want to use a cmpxchg() to update the req, but FW
-	 * interface sections are mapped uncached/write-combined right now, and
-	 * using cmpxchg() on such mappings leads to SError faults. Revisit when
-	 * we have 'SHARED' GPU mappings hooked up.
+	 * Non-coherent systems map the interface write-combined, where
+	 * using cmpxchg() to update req can cause an SError.
 	 */
 	spinlock_t lock;
 
@@ -375,10 +371,8 @@ struct panthor_fw_global_iface {
 	 * Needed so we can update the req field concurrently from the interrupt
 	 * handler and the scheduler/FW management logic.
 	 *
-	 * TODO: Ideally we'd want to use a cmpxchg() to update the req, but FW
-	 * interface sections are mapped uncached/write-combined right now, and
-	 * using cmpxchg() on such mappings leads to SError faults. Revisit when
-	 * we have 'SHARED' GPU mappings hooked up.
+	 * Non-coherent systems map the interface write-combined, where
+	 * using cmpxchg() to update req can cause an SError.
 	 */
 	spinlock_t lock;
 
