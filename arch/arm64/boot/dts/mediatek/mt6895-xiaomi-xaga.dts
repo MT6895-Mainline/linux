@@ -81,7 +81,19 @@
 		 * more than spidev's 4096-byte default message limit. The
 		 * parameter is S_IRUGO (read-only), so it must be set here.
 		 */
-		bootargs = "8250.nr_uarts=4 console=tty0 ignore_loglevel printk.devkmsg=on log_buf_len=2M deferred_probe_timeout=0 clk_disable_unused_only=cam,img,vde,ven2,mdp,mdp1 spidev.bufsiz=65536 ccci_md_all.xaga_md_autostart=1 ccci_md_all.xaga_fs_emul=1";
+		/*
+		 * No ignore_loglevel: keep messages in the ring buffer (dmesg)
+		 * but do not synchronously paint all of them onto the tty0
+		 * framebuffer console.  With the CCCI/FS debug logging active,
+		 * ignore_loglevel made boot push >1 MB of text to tty0, and the
+		 * CCCI FS worker printed this synchronously before sending each
+		 * reply to the modem, turning the 0.6s Android modem bring-up
+		 * into a 12.5s one and stretching systemd userspace startup
+		 * from ~4s to as much as 16s.  loglevel=3 keeps the console
+		 * silent for normal pr_info/pr_err traffic while all of it is
+		 * still readable with dmesg/journalctl.
+		 */
+		bootargs = "8250.nr_uarts=4 console=tty0 loglevel=3 printk.devkmsg=on log_buf_len=2M deferred_probe_timeout=0 clk_disable_unused_only=cam,img,vde,ven2,mdp,mdp1 spidev.bufsiz=65536 ccci_md_all.xaga_md_autostart=1 ccci_md_all.xaga_fs_emul=1";
 		/*
 		 * LK injects this tag into its FDT; our embedded-DTB override would
 		 * lose it. Values dumped from the working Android device:
