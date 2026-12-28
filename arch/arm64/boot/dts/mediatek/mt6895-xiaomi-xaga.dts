@@ -81,7 +81,7 @@
 		 * more than spidev's 4096-byte default message limit. The
 		 * parameter is S_IRUGO (read-only), so it must be set here.
 		 */
-		bootargs = "8250.nr_uarts=4 console=tty0 ignore_loglevel printk.devkmsg=on log_buf_len=2M deferred_probe_timeout=0 clk_disable_unused_only=cam,img,vde,ven2,mdp,mdp1 spidev.bufsiz=65536";
+		bootargs = "8250.nr_uarts=4 console=tty0 ignore_loglevel printk.devkmsg=on log_buf_len=2M deferred_probe_timeout=0 clk_disable_unused_only=cam,img,vde,ven2,mdp,mdp1 spidev.bufsiz=65536 ccci_md_all.xaga_md_autostart=1 ccci_md_all.xaga_fs_emul=1";
 		/*
 		 * LK injects this tag into its FDT; our embedded-DTB override would
 		 * lose it. Values dumped from the working Android device:
@@ -1599,4 +1599,195 @@ bias-disable;
 		interrupts = <GIC_SPI 189 IRQ_TYPE_EDGE_RISING 0>;
 		microtrust,real-drv = <1>;
 	};
+};
+
+/*
+ * Cellular baseband (MT6895 M80, MD1) - AP-side CCCI hardware.
+ *
+ * Ported from the xaga-derived pearl/yuechu mainline trees and verified
+ * against the live Android device tree on xagapro (Redmi Note 11T Pro+):
+ * addresses, interrupts, clocks, SIM GPIOs and PMIC rails all match.
+ * The baseband firmware is loaded by LK before the kernel starts; this
+ * describes the AP<->MD control/data path used by the eccci driver.
+ */
+&soc {
+	pericfg_ccif: pericfg@10003000 {
+		compatible = "mediatek,pericfg", "syscon";
+		reg = <0x10003000 0x1000>;
+	};
+
+	dpmaif: dpmaif@10014000 {
+		compatible = "mediatek,dpmaif";
+		reg = <0x10014000 0x1000>,
+		      <0x1022d000 0x1000>,
+		      <0x1022c000 0x1000>,
+		      <0x1022e000 0x1000>;
+		interrupts = <GIC_SPI 256 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 760 IRQ_TYPE_LEVEL_HIGH 0>;
+		mediatek,dpmaif_ver = <3>;
+		mediatek,dpmaif_cap = <0x00000004>;
+		clocks = <&infracfg_ao 11>,
+			 <&infracfg_ao 5>,
+			 <&infracfg_ao 13>;
+		clock-names = "infra-dpmaif-clk",
+			      "infra-dpmaif-blk-clk",
+			      "infra-dpmaif-rg-mmw-clk";
+	};
+
+	ccifdriver: ccifdriver@10209000 {
+		compatible = "mediatek,ccci_ccif";
+		reg = <0x10209000 0x1000>,
+		      <0x1020a000 0x1000>;
+		mediatek,sram_size = <512>;
+		ccif-pericfg = <&pericfg_ccif>;
+		/* GIC_SPI numbers, not GIC IDs: MDWDT 253, CCIF0 241/242. */
+		interrupts = <GIC_SPI 241 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 242 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&infracfg_ao 3>,
+			 <&infracfg_ao 4>,
+			 <&infracfg_ao 1>,
+			 <&infracfg_ao 2>,
+			 <&infracfg_ao 12>,
+			 <&infracfg_ao 7>;
+		clock-names = "infra-ccif-ap",
+			      "infra-ccif-md",
+			      "infra-ccif1-ap",
+			      "infra-ccif1-md",
+			      "infra-ccif4-md",
+			      "infra-ccif5-md";
+	};
+
+	mddriver: mddriver@d124000 {
+		compatible = "mediatek,mddriver";
+		reg = <0 0x0d124000 0 0x2000>;	/* baseband L2SRAM */
+		mediatek,mdhif_type = <6>;	/* CLDMA | DPMAIF */
+		mediatek,md_id = <0>;
+		mediatek,ap_plat_info = <6895>;
+		mediatek,md_generation = <6298>;
+		mediatek,offset_epon_md1 = <0x44 0x06>;
+		mediatek,cldma_capability = <14>;
+		mediatek,power_flow_config = <0x4>;
+		mediatek,srclken_o1 = <0>;
+		interrupts = <GIC_SPI 253 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 241 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_SPI 242 IRQ_TYPE_LEVEL_HIGH 0>;
+		power-domains = <&spm MT6895_POWER_DOMAIN_MD>;
+		ccci-infracfg = <&infracfg_ao>;
+		ccci-topckgen = <&topckgen>;
+	};
+
+	ccci_scp: ccci_scp {
+		compatible = "mediatek,ccci_md_scp";
+		clocks = <&infracfg_ao 8>, <&infracfg_ao 9>;
+		clock-names = "infra-ccif2-ap", "infra-ccif2-md";
+	};
+
+	/*
+	 * Baseband EINT descriptors: MOLY fetches these over CCCI RPC before
+	 * sending HS2. Without them the RPC reply carries no data and stalls.
+	 */
+	MD1_SIM1_HOT_PLUG_EINT {
+		interrupt-parent = <&pio>;
+		compatible = "mediatek,md1_sim1_hot_plug_eint-eint";
+		debounce = <0 10000>;
+		dedicated = <0 0>;
+		interrupts = <0 8>;
+		sockettype = <0 0>;
+		src_pin = <0 1>;
+		status = "okay";
+	};
+
+	MD1_SIM2_HOT_PLUG_EINT {
+		interrupt-parent = <&pio>;
+		compatible = "mediatek,md1_sim2_hot_plug_eint-eint";
+		debounce = <1 10000>;
+		dedicated = <1 0>;
+		interrupts = <1 8>;
+		sockettype = <1 0>;
+		src_pin = <1 2>;
+		status = "okay";
+	};
+
+	/*
+	 * Vendor MD RPC properties. The DRDI RF config-set index is
+	 * product/firmware dependent; setup.c overrides these values from
+	 * the LK device tree when it is present. 0x9 is what the xagapro
+	 * bootloader hands the stock firmware.
+	 */
+	md_attr_node {
+		compatible = "mediatek,md_attr_node";
+		mediatek,md_product_name_model_id = <0x0f0f0f0f>;
+		mediatek,md_drdi_rf_set_idx = <0x9>;
+	};
+
+	/* Baseband SIM GPIO mapping fetched by MOLY over CCCI RPC (opcode 0x4002). */
+	gpio_usage_mapping: gpio_usage_mapping {
+		compatible = "mediatek,gpio_usage_mapping";
+		GPIO_SIM1_HOT_PLUG = <&pio 42 0>;
+		GPIO_SIM2_HOT_PLUG = <&pio 43 0>;
+		GPIO_SIM2_SCLK = <&pio 44 0>;
+		GPIO_SIM2_SRST = <&pio 45 0>;
+		GPIO_SIM2_SIO = <&pio 46 0>;
+		GPIO_SIM1_SIO = <&pio 47 0>;
+		GPIO_SIM1_SRST = <&pio 48 0>;
+		GPIO_SIM1_SCLK = <&pio 49 0>;
+	};
+};
+
+/*
+ * MT6363 baseband / DigRF rails. The vendor keeps them always-on
+ * (mt6895.dts); without VSRAM_DIGRF the DigRF SRAM has no power and the
+ * baseband never reaches HS2.
+ */
+&mt6363 {
+	regulators {
+		mt6363_vbuck1: VBUCK1 {
+			regulator-compatible = "VBUCK1";
+			regulator-name = "mt6363_vbuck1";
+			regulator-min-microvolt = <300000>;
+			regulator-max-microvolt = <1193750>;
+			regulator-enable-ramp-delay = <180>;
+			regulator-allowed-modes = <0 1 2>;
+			regulator-always-on;
+		};
+
+		mt6363_vbuck6: VBUCK6 {
+			regulator-compatible = "VBUCK6";
+			regulator-name = "mt6363_vbuck6";
+			regulator-min-microvolt = <300000>;
+			regulator-max-microvolt = <1193750>;
+			regulator-enable-ramp-delay = <300>;
+			regulator-allowed-modes = <0 1 2>;
+			regulator-always-on;
+		};
+
+		mt6363_vsram_modem: VSRAM_MODEM {
+			regulator-compatible = "VSRAM_MODEM";
+			regulator-name = "mt6363_vsram_modem";
+			regulator-min-microvolt = <400000>;
+			regulator-max-microvolt = <1193750>;
+			regulator-enable-ramp-delay = <180>;
+			regulator-allowed-modes = <0 2>;
+			regulator-always-on;
+		};
+
+		mt6363_vsram_digrf: VSRAM_DIGRF {
+			regulator-compatible = "VSRAM_DIGRF";
+			regulator-name = "mt6363_vsram_digrf";
+			regulator-min-microvolt = <400000>;
+			regulator-max-microvolt = <1193750>;
+			regulator-enable-ramp-delay = <180>;
+			regulator-allowed-modes = <0 2>;
+			regulator-always-on;
+		};
+	};
+};
+
+&mddriver {
+	md_vmodem-supply = <&mt6363_vbuck6>;
+	md_vmodem = <800000 800000>;
+	md_vsram-supply = <&mt6363_vsram_modem>;
+	md_vsram = <800000 800000>;
+	md_vdigrf-supply = <&mt6363_vbuck1>;
+	md_vdigrf = <700000 700000>;
 };

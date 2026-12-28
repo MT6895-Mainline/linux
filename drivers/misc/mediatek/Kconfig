@@ -9,3 +9,5 @@ source "drivers/misc/mediatek/sensor/2.0/Kconfig"
 source "drivers/misc/mediatek/mtk-interconnect/Kconfig"
 
 source "drivers/misc/mediatek/cam_cal/Kconfig"
+
+source "drivers/misc/mediatek/eccci/Kconfig"

@@ -955,6 +955,127 @@ static void __init xaga_capture_lk_devinfo(void *lk_fdt)
 		words);
 }
 
+/*
+ * XAGA-LKINFO: LK injects "ccci,modem_info_v2" (or v1) into the mddriver
+ * node of the Android FDT it hands us.  We replace that FDT with our
+ * embedded board DTB, so stash the raw property and publish it back into
+ * our dynamic FDT below.  ccci_util also falls back to these globals.
+ */
+u8 xaga_ccci_lk_prop[64];
+int xaga_ccci_lk_prop_len;
+char xaga_ccci_lk_prop_name[32];
+EXPORT_SYMBOL_GPL(xaga_ccci_lk_prop);
+EXPORT_SYMBOL_GPL(xaga_ccci_lk_prop_len);
+EXPORT_SYMBOL_GPL(xaga_ccci_lk_prop_name);
+
+/* Raw big-endian values captured from the LK md_attr_node. */
+static u8 xaga_lk_rf_idx[4];
+static bool xaga_lk_has_rf_idx;
+static u8 xaga_lk_model_id[4];
+static bool xaga_lk_has_model_id;
+
+static void __init xaga_capture_lk_modem(void *lk_fdt)
+{
+	const char *name = "ccci,modem_info_v2";
+	const void *p;
+	int off, len;
+
+	if (!lk_fdt || fdt_check_header(lk_fdt))
+		return;
+
+	off = fdt_path_offset(lk_fdt, "/soc/mddriver");
+	if (off < 0)
+		off = fdt_path_offset(lk_fdt, "/mddriver");
+	if (off >= 0) {
+		p = fdt_getprop(lk_fdt, off, "ccci,modem_info_v2", &len);
+		if (!p) {
+			p = fdt_getprop(lk_fdt, off, "ccci,modem_info", &len);
+			name = "ccci,modem_info";
+		}
+		if (p && len > 0 && len <= (int)sizeof(xaga_ccci_lk_prop)) {
+			memcpy(xaga_ccci_lk_prop, p, len);
+			xaga_ccci_lk_prop_len = len;
+			strscpy(xaga_ccci_lk_prop_name, name,
+				sizeof(xaga_ccci_lk_prop_name));
+			pr_info("XAGA-LKINFO: stashed %s (%d bytes)\n",
+				name, len);
+		}
+	}
+
+	off = fdt_node_offset_by_compatible(lk_fdt, -1,
+					    "mediatek,md_attr_node");
+	if (off < 0)
+		off = fdt_path_offset(lk_fdt, "/md_attr_node");
+	if (off < 0)
+		off = fdt_path_offset(lk_fdt, "/soc/md_attr_node");
+	if (off >= 0) {
+		p = fdt_getprop(lk_fdt, off, "mediatek,md_drdi_rf_set_idx",
+				&len);
+		if (p && len == 4) {
+			memcpy(xaga_lk_rf_idx, p, 4);
+			xaga_lk_has_rf_idx = true;
+		}
+		p = fdt_getprop(lk_fdt, off,
+				"mediatek,md_product_name_model_id", &len);
+		if (p && len == 4) {
+			memcpy(xaga_lk_model_id, p, 4);
+			xaga_lk_has_model_id = true;
+		}
+	}
+
+	pr_info("XAGA-LKINFO: modem_info=%d (%s) rf_idx=%d model_id=%d\n",
+		xaga_ccci_lk_prop_len, xaga_ccci_lk_prop_name,
+		xaga_lk_has_rf_idx, xaga_lk_has_model_id);
+}
+
+static void __init xaga_publish_lk_modem(void *fdt)
+{
+	int off;
+
+	if (xaga_ccci_lk_prop_len) {
+		off = fdt_node_offset_by_compatible(fdt, -1,
+						    "mediatek,mddriver");
+		if (off < 0) {
+			pr_err("XAGA-DTB: no mddriver node for LK modem info\n");
+		} else if (fdt_setprop(fdt, off, xaga_ccci_lk_prop_name,
+				       xaga_ccci_lk_prop,
+				       xaga_ccci_lk_prop_len)) {
+			pr_err("XAGA-DTB: failed to publish LK %s\n",
+			       xaga_ccci_lk_prop_name);
+		} else {
+			pr_info("XAGA-DTB: published LK %s (%d bytes)\n",
+				xaga_ccci_lk_prop_name,
+				xaga_ccci_lk_prop_len);
+		}
+	}
+
+	if (xaga_lk_has_rf_idx || xaga_lk_has_model_id) {
+		off = fdt_node_offset_by_compatible(fdt, -1,
+						    "mediatek,md_attr_node");
+		if (off < 0) {
+			pr_err("XAGA-DTB: no md_attr_node for LK modem values\n");
+			return;
+		}
+		if (xaga_lk_has_rf_idx) {
+			if (fdt_setprop(fdt, off, "mediatek,md_drdi_rf_set_idx",
+					xaga_lk_rf_idx,
+					sizeof(xaga_lk_rf_idx)))
+				pr_err("XAGA-DTB: failed to publish rf_set_idx\n");
+			else
+				pr_info("XAGA-DTB: published LK md_drdi_rf_set_idx\n");
+		}
+		if (xaga_lk_has_model_id) {
+			if (fdt_setprop(fdt, off,
+					"mediatek,md_product_name_model_id",
+					xaga_lk_model_id,
+					sizeof(xaga_lk_model_id)))
+				pr_err("XAGA-DTB: failed to publish model_id\n");
+			else
+				pr_info("XAGA-DTB: published LK model_id\n");
+		}
+	}
+}
+
 #define XAGA_HWID_SKU_LEN	32
 static char xaga_hwid_sku[XAGA_HWID_SKU_LEN] __initdata;
 static char xaga_hwid_country[8] __initdata;
@@ -1111,6 +1232,7 @@ static void __init xaga_override_model(void)
 				xaga_devinfo_words);
 	}
 
+	xaga_publish_lk_modem(new_fdt);
 	xaga_disable_wrong_pumps(new_fdt);
 
 	initial_boot_params = new_fdt;
@@ -1181,6 +1303,8 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 
 	/* Save LK's LVTS calibration blob before we replace its FDT below. */
 	xaga_capture_lk_devinfo(initial_boot_params);
+	if (!IS_ENABLED(CONFIG_XIAOMI_RUBENS))
+		xaga_capture_lk_modem(initial_boot_params);
 
 	/* boot_command_line now holds LK's /chosen/bootargs, before we swap in
 	 * our embedded FDT below and re-read our own. Print it so we can see

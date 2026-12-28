@@ -1165,6 +1165,19 @@ void mtk_dvfsrc_set_dram_floor(enum mtk_dvfsrc_floor_user user, u32 dram_opp)
 }
 EXPORT_SYMBOL_GPL(mtk_dvfsrc_set_dram_floor);
 
+/*
+ * The CCCI modem speed code (md_spd_dvfs_fn.c) calls this when
+ * CONFIG_MTK_DVFSRC is enabled; the vendor tree never provided a real
+ * implementation, so keep the header's fallback behaviour (0).  No node
+ * declares the icc-mdspd-bw interconnect path on xaga.
+ */
+u32 dvfsrc_get_required_opp_peak_bw(struct device_node *np, int index);
+u32 dvfsrc_get_required_opp_peak_bw(struct device_node *np, int index)
+{
+	return 0;
+}
+EXPORT_SYMBOL_GPL(dvfsrc_get_required_opp_peak_bw);
+
 static int mtk_dvfsrc_gpu_notify(struct notifier_block *nb,
 				 unsigned long event, void *ptr)
 {

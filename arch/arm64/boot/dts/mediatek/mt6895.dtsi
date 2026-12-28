@@ -879,7 +879,7 @@
 		};
 
 		infracfg_ao: syscon@10001000 {
-			compatible = "mediatek,mt6895-infracfg-ao", "syscon", "simple-mfd";
+			compatible = "mediatek,mt6895-infracfg_ao", "mediatek,mt6895-infracfg-ao", "syscon", "simple-mfd";
 			reg = <0x10001000 0x1000>;
 			#clock-cells = <1>;
 
